@@ -15,11 +15,11 @@
 //                       imported hikes) doesn't get wiped on every UI release.
 //   RIDGE_CACHE       — static Bay Area Ridge Trail geometry (ridge-trail.json);
 //                       preserved across shell bumps.
-const CACHE = 'cairn-v42';
+const CACHE = 'cairn-v43';
 const VENDOR_CACHE = 'cairn-vendor-v1';
 const BASE_TILES_CACHE = 'cairn-tiles-base-v2';
 const TILES_CACHE = 'cairn-tiles-v1';
-const RIDGE_CACHE = 'cairn-ridge-v1';
+const RIDGE_CACHE = 'cairn-ridge-v2';
 
 // App shell + local assets precached on install. Relative URLs so this
 // works under any path prefix (e.g. /apps/cairn/ on Pages).
@@ -103,7 +103,7 @@ self.addEventListener('install', (e) => {
     });
     const ridge = caches.open(RIDGE_CACHE).then(async (c) => {
       if (!await c.match('./ridge-trail.json')) {
-        await c.add('./ridge-trail.json').catch(() => {});
+        await c.add(new Request('./ridge-trail.json', { cache: 'reload' })).catch(() => {});
       }
     });
     // Populate base tiles best-effort without blocking or failing APP_SHELL install.
@@ -206,19 +206,25 @@ self.addEventListener('fetch', (e) => {
   // Same-origin app shell + static assets: cache-first, populate on miss.
   // Navigations fall back to index.html when entirely offline so the app
   // still boots.
-  if (url.origin === self.location.origin) {
-    const targetCache = url.pathname.endsWith('/ridge-trail.json') ? RIDGE_CACHE : CACHE;
+  const scopePrefix = new URL('./', self.location).pathname;
+  if (url.origin === self.location.origin && url.pathname.startsWith(scopePrefix)) {
+    const isRidgeJson = url.pathname === `${scopePrefix}ridge-trail.json`;
+    const targetCache = isRidgeJson ? RIDGE_CACHE : CACHE;
     e.respondWith(
-      caches.match(req).then((cached) => {
+      caches.open(targetCache).then((c) => c.match(req)).then((cached) => {
         if (cached) return cached;
-        return fetch(req).then((res) => {
+        const fetchReq = isRidgeJson ? new Request(req, { cache: 'reload' }) : req;
+        return fetch(fetchReq).then((res) => {
           if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
             const clone = res.clone();
             caches.open(targetCache).then((c) => c.put(req, clone)).catch(() => {});
           }
           return res;
         }).catch(() => {
-          if (req.mode === 'navigate') return caches.match('./index.html');
+          if (req.mode === 'navigate') {
+            return caches.open(CACHE).then((c) => c.match('./index.html'))
+              .then((res) => res || new Response('', { status: 504 }));
+          }
           return new Response('', { status: 504 });
         });
       }),

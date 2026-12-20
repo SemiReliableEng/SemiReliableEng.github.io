@@ -80,6 +80,9 @@
     --dist-band-2: #2d6b32;
     --dist-band-3: #8a5a10;
     --dist-band-4: #ba1a1a;
+    --badge-permit-bg: #fef3c7;
+    --badge-permit-fg: #92400e;
+    --badge-permit-border: #f59e0b66;
   }
 
   *{box-sizing:border-box;margin:0;padding:0; -webkit-tap-highlight-color: transparent;}
@@ -104,7 +107,7 @@
   .ridge-toggle input:checked+.ridge-pill{background:var(--md-primary);}
   .ridge-toggle input:checked+.ridge-pill::after{transform:translateX(16px);}
   .ridge-label{font-family:var(--sans);font-size:13px;color:var(--ink);}
-  #ridge-status{font-family:var(--mono);font-size:11px;color:var(--ink-soft);display:block;margin-top:6px;min-height:1em;}
+  #ridge-load-status{font-family:var(--mono);font-size:11px;color:var(--ink-soft);display:block;margin-top:6px;min-height:1em;}
   .display-row{display:flex;align-items:center;justify-content:space-between;gap:12px;}
   .display-row + .display-row{margin-top:14px;padding-top:14px;border-top:1px solid var(--border);}
   .display-row-label{font-family:var(--sans);font-size:13px;color:var(--ink);}
@@ -132,28 +135,33 @@
   #file-input{display:none;}
 
   #sidebar{width:260px;background:var(--md-surface-container-low);border-left:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;flex-shrink:0;}
-  .sidebar-header{padding:14px 16px 10px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;}
-  .sidebar-close{display:none;background:none;border:none;color:var(--ink-soft);cursor:pointer;padding:6px;border-radius:var(--md-shape-full);width:32px;height:32px;align-items:center;justify-content:center;font-size:20px;line-height:1;}
+  .sidebar-header{padding:10px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;}
+  .sidebar-close{display:none;background:none;border:none;color:var(--ink-soft);cursor:pointer;padding:6px;border-radius:var(--md-shape-full);width:32px;height:32px;align-items:center;justify-content:center;font-size:20px;line-height:1;flex-shrink:0;}
   .sidebar-close:hover{background:var(--md-surface-container-high);}
 
   /* Hamburger only shows on mobile (see @media rule below). */
   #hamburger-btn{display:none;}
-  .sidebar-title{font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--ink-soft);font-weight:500;}
-  .sidebar-actions{display:flex;align-items:center;gap:10px;}
-  .hike-count{font-family:var(--mono);font-size:10px;background:var(--md-primary-container);color:var(--md-on-primary-container);padding:2px 8px;border-radius:var(--md-shape-full);font-weight:500;}
-  #hike-list{overflow-y:auto;flex:1;padding:8px 0;}
+  .sidebar-tabs{display:flex;flex:1;min-width:0;background:var(--md-surface-container-high);border-radius:var(--md-shape-full);padding:3px;gap:2px;}
+  .sidebar-tab{flex:1;min-width:0;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 8px;border:none;background:transparent;border-radius:var(--md-shape-full);font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft);font-weight:500;cursor:pointer;transition:all .18s;white-space:nowrap;}
+  .sidebar-tab:hover{color:var(--ink);}
+  .sidebar-tab.active{background:var(--md-surface-container-lowest);color:var(--md-primary);box-shadow:0 1px 2px rgba(33,26,20,0.12);}
+  .tab-badge{font-family:var(--mono);font-size:9.5px;background:var(--md-primary-container);color:var(--md-on-primary-container);padding:1px 6px;border-radius:var(--md-shape-full);font-weight:500;line-height:1.3;}
+  .sidebar-tab:not(.active) .tab-badge{background:var(--md-surface-container-highest);color:var(--ink-soft);}
+  .sidebar-panel{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;}
+  .sidebar-panel[hidden]{display:none;}
+  #hike-list,#ridge-list{overflow-y:auto;flex:1;padding:8px 0;}
   .sidebar-controls{padding:10px 12px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;flex-shrink:0;}
-  #hike-search{width:100%;padding:7px 10px;background:var(--md-surface-container-lowest);border:1px solid var(--border);border-radius:var(--md-shape-sm);font-family:var(--sans);font-size:12px;color:var(--ink);outline:none;}
-  #hike-search:focus{border-color:var(--accent);}
+  .sidebar-controls input{width:100%;padding:7px 10px;background:var(--md-surface-container-lowest);border:1px solid var(--border);border-radius:var(--md-shape-sm);font-family:var(--sans);font-size:12px;color:var(--ink);outline:none;}
+  .sidebar-controls input:focus{border-color:var(--accent);}
   .sidebar-filter-row{display:flex;gap:6px;align-items:center;}
-  #hike-sort{flex:1;min-width:0;padding:5px 8px;background:var(--md-surface-container-lowest);border:1px solid var(--border);border-radius:var(--md-shape-sm);font-family:var(--sans);font-size:11px;color:var(--ink);outline:none;}
-  #hike-sort:focus{border-color:var(--accent);}
+  .sidebar-controls select{flex:1;min-width:0;padding:5px 8px;background:var(--md-surface-container-lowest);border:1px solid var(--border);border-radius:var(--md-shape-sm);font-family:var(--sans);font-size:11px;color:var(--ink);outline:none;}
+  .sidebar-controls select:focus{border-color:var(--accent);}
   #filter-ridge{flex:none;padding:5px 10px;background:transparent;border:1px solid var(--border);border-radius:var(--md-shape-full);font-family:var(--sans);font-size:11px;font-weight:500;color:var(--ink-soft);cursor:pointer;transition:all .15s;white-space:nowrap;}
   #filter-ridge:hover{border-color:var(--md-primary);color:var(--md-primary);}
   #filter-ridge.active,#filter-ridge[aria-pressed="true"]{background:var(--md-primary);border-color:var(--md-primary);color:var(--md-on-primary);}
   .hike-elev{font-family:var(--mono);font-size:11px;color:var(--ink-soft);}
-  #hike-list::-webkit-scrollbar{width:4px;}
-  #hike-list::-webkit-scrollbar-thumb{background:var(--border);border-radius:var(--md-shape-full);}
+  #hike-list::-webkit-scrollbar,#ridge-list::-webkit-scrollbar{width:4px;}
+  #hike-list::-webkit-scrollbar-thumb,#ridge-list::-webkit-scrollbar-thumb{background:var(--border);border-radius:var(--md-shape-full);}
   .hike-item{padding:10px 16px;cursor:pointer;border-left:4px solid transparent;transition:all .2s;display:flex;flex-direction:column;gap:3px;margin:0 8px 4px;border-radius:var(--md-shape-sm);}
   .hike-item:hover{background:var(--md-surface-container-high);}
   .hike-item.active{border-left-color:var(--md-primary);background:var(--md-surface-container-highest);}
@@ -165,6 +173,28 @@
   .hike-dist.dist-3{color:var(--dist-band-3);}
   .hike-dist.dist-4{color:var(--dist-band-4);}
   .hike-date{font-size:11px;color:var(--ink-soft);opacity:0.8;}
+  .ridge-item{padding:10px 12px;cursor:pointer;border-left:4px solid transparent;transition:all .2s;display:flex;flex-direction:column;gap:4px;margin:0 8px 4px;border-radius:var(--md-shape-sm);}
+  .ridge-item:hover{background:var(--md-surface-container-high);}
+  .ridge-item.active{border-left-color:var(--md-primary);background:var(--md-surface-container-highest);}
+  .ridge-item-name{font-family:var(--serif);font-size:14px;font-weight:600;color:var(--ink);line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+  .ridge-item-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--ink-soft);}
+  .ridge-mini-bar{height:4px;width:100%;background:var(--md-surface-container-highest);border-radius:var(--md-shape-full);overflow:hidden;margin:2px 0;}
+  .ridge-mini-fill{height:100%;background:var(--md-primary);border-radius:var(--md-shape-full);transition:width .3s var(--md-motion-standard);}
+  .ridge-mini-fill.done{background:var(--dist-band-1);}
+  .ridge-item-stats{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px;font-family:var(--mono);font-size:11px;}
+  .ridge-stat-left{color:var(--md-primary);font-weight:600;white-space:nowrap;}
+  .ridge-stat-done{color:var(--dist-band-2);font-weight:600;white-space:nowrap;}
+  .ridge-stat-cov{color:var(--ink-soft);font-size:10px;white-space:nowrap;}
+  .ridge-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:var(--md-shape-full);font-family:var(--sans);font-size:10px;font-weight:500;line-height:1.35;white-space:nowrap;}
+  .ridge-badge-permit{background:var(--badge-permit-bg);color:var(--badge-permit-fg);border:1px solid var(--badge-permit-border);}
+  .ridge-badge-type{background:var(--md-surface-container-highest);color:var(--ink-soft);border:1px solid var(--border);}
+  .sidebar-tab:focus-visible,
+  .ridge-item:focus-visible,
+  .hike-item:focus-visible,
+  .ridge-cta:focus-visible,
+  .ridge-meta-links a:focus-visible,
+  .sidebar-controls input:focus-visible,
+  .sidebar-controls select:focus-visible{outline:2px solid var(--md-primary);outline-offset:2px;}
   .add-more-btn{margin:12px 16px;padding:10px;background:transparent;border:1px dashed var(--md-outline);border-radius:var(--md-shape-md);font-size:12px;color:var(--ink-soft);cursor:pointer;text-align:center;font-family:var(--sans);transition:all .2s;flex-shrink:0;}
   .add-more-btn:hover{border-color:var(--md-primary);color:var(--md-primary);background:var(--md-primary-container);}
   .empty-sidebar{padding:32px 20px;text-align:center;color:var(--ink-soft);font-size:13px;line-height:1.6;font-style:italic;}
@@ -264,6 +294,30 @@
   .popup-snap-btn.on:hover{background:var(--md-primary);color:var(--md-on-primary);}
   .popup-snap-note{font-family:var(--mono);font-size:10px;color:var(--ink-soft);margin-top:5px;text-align:center;line-height:1.35;}
 
+  /* Ridge Trail section popup — warm literary MD3 card matching .cairn-hike-popup */
+  .cairn-ridge-popup .leaflet-popup-content-wrapper{background:var(--md-surface-container-low);border:none;border-radius:var(--md-shape-lg);box-shadow:var(--md-elevation-3);font-family:var(--sans);padding:4px;color:var(--ink);}
+  .cairn-ridge-popup .leaflet-popup-tip{background:var(--md-surface-container-low);box-shadow:0 2px 6px rgba(0,0,0,0.16);}
+  .cairn-ridge-popup .leaflet-popup-content{margin:12px 14px;min-width:196px;}
+  .cairn-ridge-popup .popup-name{max-width:245px;margin-bottom:4px;padding-right:22px;}
+  .ridge-popup-sub{font-size:11.5px;color:var(--ink-soft);line-height:1.35;margin-bottom:6px;}
+  .ridge-badges{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;}
+  .ridge-popup-bar-bg{background:var(--md-surface-container-highest);border-radius:var(--md-shape-full);height:7px;width:100%;overflow:hidden;border:1px solid var(--border);margin:4px 0 6px;}
+  .ridge-popup-bar-fill{height:100%;background:var(--md-primary);border-radius:var(--md-shape-full);transition:width .35s var(--md-motion-emphasized);}
+  .ridge-popup-bar-fill.done{background:var(--dist-band-1);}
+  .ridge-popup-stats{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-family:var(--mono);font-size:11px;margin-bottom:10px;}
+  .ridge-popup-cov{color:var(--ink-soft);}
+  .ridge-popup-left{color:var(--md-primary);font-weight:600;white-space:nowrap;}
+  .ridge-popup-done{color:var(--dist-band-2);font-weight:600;white-space:nowrap;}
+  .ridge-cta-stack{display:flex;flex-direction:column;gap:6px;margin-top:8px;}
+  .ridge-cta{display:flex;align-items:center;justify-content:center;gap:5px;padding:8px 10px;border-radius:var(--md-shape-md);font-family:var(--sans);font-size:12px;font-weight:500;text-decoration:none;transition:all .18s;text-align:center;}
+  .ridge-cta-primary{background:var(--md-primary);color:var(--md-on-primary) !important;}
+  .ridge-cta-primary:hover{background:var(--md-on-primary-container);color:#fff !important;box-shadow:var(--md-elevation-1);}
+  .ridge-cta-secondary{background:var(--md-primary-container);color:var(--md-on-primary-container) !important;}
+  .ridge-cta-secondary:hover{background:var(--md-primary);color:var(--md-on-primary) !important;}
+  .ridge-meta-links{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-top:9px;padding-top:8px;border-top:1px solid var(--border);font-size:11.5px;}
+  .ridge-meta-links a{color:var(--md-primary);text-decoration:none;font-weight:500;white-space:nowrap;}
+  .ridge-meta-links a:hover{text-decoration:underline;}
+
   /* Undo snackbar (delete-hike) */
   #toast{position:fixed;left:50%;bottom:calc(80px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(12px);z-index:1200;display:flex;align-items:center;gap:16px;max-width:calc(100vw - 32px);padding:12px 16px;background:var(--ink);color:var(--bg);border-radius:var(--md-shape-md);box-shadow:var(--md-elevation-2);font-family:var(--sans);font-size:13px;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .2s,transform .2s,visibility .2s;}
   #toast.show{opacity:1;visibility:visible;pointer-events:auto;transform:translateX(-50%) translateY(0);}
@@ -341,6 +395,7 @@
     .sidebar-header,
     .modal-header{padding-top:calc(14px + env(safe-area-inset-top));}
     .add-more-btn{margin-bottom:calc(12px + env(safe-area-inset-bottom));}
+    #ridge-list{padding-bottom:calc(16px + env(safe-area-inset-bottom));}
     .modal-body{padding-bottom:calc(20px + env(safe-area-inset-bottom));}
     /* Lift the chip above mobile browser chrome (URL bar / nav bar) that
        can overlap the map's bottom edge. env(safe-area-inset-bottom) only
@@ -359,7 +414,12 @@
     .modal-close,
     #elev-close,
     .chip-close{min-width:44px;min-height:44px;}
-    .popup-actions button{min-height:44px;}
+    .popup-actions button,
+    .ridge-cta{min-height:44px;}
+    .sidebar-tab{min-height:44px;}
+    .ridge-meta-links a{min-height:44px;padding:10px 6px;display:inline-flex;align-items:center;}
+    .sidebar-controls input,
+    .sidebar-controls select{font-size:16px;min-height:40px;}
   }
   @media (max-width: 899px) and (display-mode: standalone) {
     #stats-chip,
@@ -379,7 +439,7 @@
       <span class="sync-dot"></span>
       <span id="sync-label">local</span>
     </span>
-    <button class="btn-icon" id="hamburger-btn" onclick="openHikeList()" title="Hikes" aria-label="Open hike list">
+    <button class="btn-icon" id="hamburger-btn" onclick="openHikeList()" title="Hikes &amp; Ridge Trail" aria-label="Hikes &amp; Ridge Trail">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/>
       </svg>
@@ -445,25 +505,63 @@
 
   <div id="sidebar">
     <div class="sidebar-header">
-      <span class="sidebar-title">Hikes</span>
-      <div class="sidebar-actions">
-        <span class="hike-count" id="hike-count">0</span>
-        <button class="sidebar-close" onclick="closeHikeList()" aria-label="Close">×</button>
+      <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views" onkeydown="onSidebarTabKey(event)">
+        <button type="button" class="sidebar-tab active" id="tab-hikes" role="tab" aria-selected="true" aria-controls="panel-hikes" tabindex="0" onclick="setSidebarTab('hikes')">
+          Hikes <span class="tab-badge" id="hike-count">0</span>
+        </button>
+        <button type="button" class="sidebar-tab" id="tab-ridge" role="tab" aria-selected="false" aria-controls="panel-ridge" tabindex="-1" onclick="setSidebarTab('ridge')">
+          Ridge <span class="tab-badge" id="ridge-count" title="Ridge Trail sections">—</span>
+        </button>
       </div>
+      <button class="sidebar-close" onclick="closeHikeList()" aria-label="Close">×</button>
     </div>
-    <div class="sidebar-controls" id="sidebar-controls">
-      <input type="search" id="hike-search" placeholder="Search hikes…" aria-label="Search hikes" oninput="onSidebarFilterChange()"/>
-      <div class="sidebar-filter-row">
-        <select id="hike-sort" aria-label="Sort hikes" onchange="onSidebarFilterChange()">
-          <option value="date">Date (newest)</option>
-          <option value="distance">Distance</option>
-          <option value="elevation">Elevation</option>
-        </select>
-        <button type="button" id="filter-ridge" aria-pressed="false" onclick="toggleRidgeFilter()">On Ridge</button>
+    <div id="panel-hikes" class="sidebar-panel" role="tabpanel" aria-labelledby="tab-hikes">
+      <div class="sidebar-controls" id="sidebar-controls">
+        <input type="search" id="hike-search" placeholder="Search hikes…" aria-label="Search hikes" oninput="onSidebarFilterChange()"/>
+        <div class="sidebar-filter-row">
+          <select id="hike-sort" aria-label="Sort hikes" onchange="onSidebarFilterChange()">
+            <option value="date">Date (newest)</option>
+            <option value="distance">Distance</option>
+            <option value="elevation">Elevation</option>
+          </select>
+          <button type="button" id="filter-ridge" aria-pressed="false" onclick="toggleRidgeFilter()">On Ridge</button>
+        </div>
       </div>
+      <div id="hike-list"><div class="empty-sidebar">Load GPX files to see your hikes here</div></div>
+      <button class="add-more-btn" id="add-more-btn" style="display:none" onclick="document.getElementById('file-input').click()">+ Add more GPX files</button>
     </div>
-    <div id="hike-list"><div class="empty-sidebar">Load GPX files to see your hikes here</div></div>
-    <button class="add-more-btn" id="add-more-btn" style="display:none" onclick="document.getElementById('file-input').click()">+ Add more GPX files</button>
+    <div id="panel-ridge" class="sidebar-panel" role="tabpanel" aria-labelledby="tab-ridge" hidden>
+      <div class="sidebar-controls" id="ridge-controls">
+        <input type="search" id="ridge-search" placeholder="Search Ridge sections…" aria-label="Search Ridge sections" oninput="onRidgeSearchInput()"/>
+        <div class="sidebar-filter-row">
+          <select id="ridge-region" aria-label="Filter by region" onchange="onRidgeFilterChange()">
+            <option value="all">All regions</option>
+            <option value="North Bay">North Bay</option>
+            <option value="East Bay">East Bay</option>
+            <option value="South Bay">South Bay</option>
+            <option value="Peninsula">Peninsula</option>
+            <option value="SF">SF</option>
+          </select>
+          <select id="ridge-status" aria-label="Filter by status" onchange="onRidgeFilterChange()">
+            <option value="remaining" selected>Remaining</option>
+            <option value="partial">Partial</option>
+            <option value="untouched">Untouched</option>
+            <option value="completed">Completed</option>
+            <option value="all">All</option>
+          </select>
+        </div>
+        <div class="sidebar-filter-row">
+          <select id="ridge-sort" aria-label="Sort Ridge sections" onchange="onRidgeFilterChange()">
+            <option value="uncovered" selected>Sort: Most uncovered</option>
+            <option value="nearest">Sort: Nearest</option>
+            <option value="almost">Sort: Almost done</option>
+            <option value="shortest">Sort: Shortest left</option>
+            <option value="order">Sort: Trail order</option>
+          </select>
+        </div>
+      </div>
+      <div id="ridge-list"><div class="empty-sidebar">Loading Ridge Trail sections…</div></div>
+    </div>
   </div>
 </main>
 
@@ -498,7 +596,7 @@
               <span class="ridge-pill"></span>
             </label>
           </div>
-          <span id="ridge-status"></span>
+          <span id="ridge-load-status"></span>
         </div>
       </div>
 
@@ -661,7 +759,9 @@ import {
   ridgePathBetween,
   buildSnappedView,
   buildRidgeCoverageSamples,
-  recomputeCoverageKm,
+  parseRidgeData,
+  computeRidgeCoverageDetail,
+  formatAllTrailsExploreUrl,
   deterministicHikeColor,
   lonToX,
   latToY,
@@ -693,13 +793,14 @@ const APP_NAME = 'cairn';
 // Bumped on every UI change that also bumps sw.js CACHE. Rendered on the
 // settings page alongside the active SW's CACHE (when they diverge),
 // which is the tell for "the SW is serving stale HTML on this device".
-const APP_VERSION = 'cairn-v42';
+const APP_VERSION = 'cairn-v43';
 const OPS_KEY = 'cairn_ops';
 const DEVICE_ID_KEY = 'cairn_device_id';
 const SETTINGS_KEY = 'cairn_gh_settings';
 const UNITS_KEY = 'cairn_units';
 const RIDGE_KEY = 'cairn_ridge_visible';
 const SNAPSHOT_KEY = 'cairn_snapshot';
+const SECTION_DONE_PCT = 98;
 // SNAPSHOT_SHA_KEY, COMPACT_SLOT_KEY, LAST_COMPACTION_KEY all live in the
 // sync-glue module block below, where they're the only code that touches them.
 // One-time clean-up of the pre-op-log snapshot key. Safe to leave in: no-op once removed.
@@ -716,10 +817,10 @@ const START_MARKER_RADIUS = 4;
 const START_MARKER_RADIUS_SELECTED = 6;
 const COLORS = ['#d4633a','#4a7c59','#5b7fa6','#8b5e8b','#b8852a','#3d7a7a','#c05050','#5c7a3e','#7a5c8b','#3a7a8b'];
 
-// Bay Area Ridge Trail route — embedded from official GPX (ridgetrail.org)
 // Bay Area Ridge Trail route — lazy-loaded on demand from ridge-trail.json
 let RIDGE_STATIC = null;
 let ridgeStaticPromise = null;
+let ridgeSectionsMeta = null;
 async function loadRidgeStatic() {
   if (RIDGE_STATIC) return RIDGE_STATIC;
   if (!ridgeStaticPromise) {
@@ -729,10 +830,15 @@ async function loadRidgeStatic() {
         return r.json();
       })
       .then(data => {
-        RIDGE_STATIC = data;
-        window.RIDGE_STATIC = data;
+        const parsed = parseRidgeData(data);
+        if (!parsed.paths.length) {
+          throw new Error('Empty or malformed ridge-trail.json');
+        }
+        RIDGE_STATIC = parsed.paths;
+        ridgeSectionsMeta = parsed.sections;
+        window.RIDGE_STATIC = parsed.paths;
         ensureRidgeData();
-        return data;
+        return parsed.paths;
       })
       .catch(err => {
         console.warn('Failed to load ridge-trail.json:', err);
@@ -746,9 +852,17 @@ async function loadRidgeStatic() {
 // ── state ─────────────────────────────────────────────────────────
 let units = 'imperial';
 let ridgeSegments = null; // array of arrays of {lat,lon}
+let pathToSectionId = null; // flat pathIdx -> section id lookup
 let ridgeCoverageSamples = null; // precomputed typed-array samples for coverage calc
 let ridgeTotalKm = null;
 let ridgeLayer = null;
+let ridgeHighlightLayer = null;
+let ridgePopup = null;
+let ridgeDetail = null;
+let ridgeSectionMap = new Map();
+let lastCoverageKey = null;
+let ridgeSidebarDirty = true;
+let selectedRidgeSectionId = null;
 let ridgeVisible = false;
 let ridgeFilterOn = false;
 let ridgeCoverageKm = null;
@@ -756,6 +870,8 @@ let ridgeEdgeIndex = null;             // spatial index over ridge sub-segments
 let ridgeArcs = null;                  // per-segment cumulative arc length
 const ridgeRunsCache = new Map();      // hike id -> match result (see classifyHikeAgainstRidge)
 const snappedCache = new Map();        // hike id -> { coords, runs } snapped view
+let sidebarTab = 'hikes';
+let lastLocatedLatLng = null;
 const hikes = [];
 let elevChart = null;
 
@@ -779,20 +895,18 @@ function setUnits(u) {
   $('btn-metric').classList.toggle('active',   u==='metric');
   $('btn-imperial').setAttribute('aria-pressed', u==='imperial' ? 'true' : 'false');
   $('btn-metric').setAttribute('aria-pressed',   u==='metric'   ? 'true' : 'false');
-  updateStats(); updateSidebar(); updateCoverageUI();
+  updateStats(); updateSidebar(); markRidgeSidebarDirty();
   if (hikePopup && map.hasLayer(hikePopup) && selectedHikeId) {
     const idx = resolveHikeIdx(selectedHikeId);
     const h = hikes[idx];
     if (h) hikePopup.setContent(popupHTML(h, idx));
   }
-  if (ridgeLayer && ridgeTotalKm !== null) {
-    const html = ridgePopupHTML();
-    ridgeLayer.eachLayer(l => {
-      if (typeof l.getPopup === 'function' && l.getPopup()) l.setPopupContent(html);
-    });
+  if (ridgePopup && map.hasLayer(ridgePopup) && selectedRidgeSectionId) {
+    const sec = ridgeSectionMap.get(selectedRidgeSectionId);
+    if (sec) ridgePopup.setContent(ridgeSectionPopupHTML(sec));
   }
   if (elevChart && (elevChart._hikeId !== undefined || elevChart._hikeIdx !== undefined)) {
-    showElev(elevChart._hikeId ?? elevChart._hikeIdx);
+    showElev(elevChart._hikeId ?? elevChart._hikeIdx, { preservePopup: true });
   }
 }
 
@@ -944,29 +1058,39 @@ function fitAllHikes() {
 async function toggleRidgeTrail(on) {
   ridgeVisible = on;
   try { localStorage.setItem(RIDGE_KEY, on ? '1' : '0'); } catch {}
+  const cb = $('ridge-checkbox');
+  if (cb && cb.checked !== on) cb.checked = on;
   // Either direction has to redraw the hike lines, not just show/hide the
   // ridge: the tracks carry ridge-overlap shading only while the overlay is on.
-  // renderAll() re-adds ridgeLayer and recomputes coverage on its own.
+  // renderAll() recomputes coverage and builds ridgeLayer once when enabled.
   if (!on) {
-    if (ridgeLayer) map.removeLayer(ridgeLayer);
-    $('ridge-status').textContent = '';
+    closeRidgePopup();
+    if (ridgeLayer) { map.removeLayer(ridgeLayer); ridgeLayer = null; }
+    if (ridgeHighlightLayer) { map.removeLayer(ridgeHighlightLayer); ridgeHighlightLayer = null; }
+    setRidgeStatus('');
     renderAll();
-    renderChip();
     return;
   }
   if (!ensureRidgeData()) {
     setRidgeStatus('Loading trail data…');
     await loadRidgeStatic();
+    if (!ridgeVisible) {
+      setRidgeStatus('');
+      return;
+    }
     setRidgeStatus('');
   }
-  // Build from static data on first use — instant once loaded
-  if (ridgeLayer) ridgeLayer.addTo(map);
-  else buildRidgeLayer();
+  if (!ensureRidgeData()) {
+    setRidgeStatus('Could not load trail data.');
+    renderAll();
+    return;
+  }
   renderAll();
 }
 
 function setRidgeStatus(msg) {
-  $('ridge-status').textContent = msg;
+  const el = $('ridge-load-status');
+  if (el) el.textContent = msg;
 }
 
 // Route geometry, built without touching the map. Kept separate from layer
@@ -975,37 +1099,385 @@ function setRidgeStatus(msg) {
 function ensureRidgeData() {
   if (ridgeSegments) return true;
   if (!RIDGE_STATIC) return false;
+  if (!Array.isArray(RIDGE_STATIC) && typeof RIDGE_STATIC === 'object') {
+    const parsed = parseRidgeData(RIDGE_STATIC);
+    RIDGE_STATIC = parsed.paths;
+    ridgeSectionsMeta = parsed.sections;
+    window.RIDGE_STATIC = parsed.paths;
+  } else if (!ridgeSectionsMeta) {
+    ridgeSectionsMeta = parseRidgeData(RIDGE_STATIC).sections;
+  }
   // Normalise: static data uses [lat,lon] arrays; convert to {lat,lon} objects
   ridgeSegments = RIDGE_STATIC.map(seg => seg.map(p => Array.isArray(p) ? {lat:p[0],lon:p[1]} : p));
+  pathToSectionId = new Array(ridgeSegments.length).fill(null);
+  if (Array.isArray(ridgeSectionsMeta)) {
+    for (const sec of ridgeSectionsMeta) {
+      for (const pIdx of (sec.pathIndices || [])) {
+        if (pIdx >= 0 && pIdx < pathToSectionId.length) pathToSectionId[pIdx] = sec.id;
+      }
+    }
+  }
   ridgeCoverageSamples = buildRidgeCoverageSamples(ridgeSegments);
   ridgeTotalKm = ridgeCoverageSamples.totalKm;
   return true;
 }
 
-function ridgePopupHTML() {
-  return `<div style="font-family:'Playfair Display',serif;font-size:13px;color:#2c2416">Bay Area Ridge Trail</div>
-     <div style="font-size:11px;color:#6b5e4a;margin-top:3px">${dispDist(ridgeTotalKm)} total · ${ridgeSegments.length} segments</div>`;
+function coverageFingerprint() {
+  return hikes.map(h => h.id + (h.snapped ? ':s' : '')).join('|');
+}
+
+function indexRidgeDetail(detail) {
+  const sections = detail?.sections || [];
+  for (const sec of sections) {
+    sec._searchText = [sec.name, sec.county, sec.region, sec.parkManagers, sec.permit]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+  }
+  ridgeSectionMap = new Map(sections.map(s => [s.id, s]));
+}
+
+function safeHttpUrl(url, allowedHosts = null) {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) return '';
+    if (Array.isArray(allowedHosts) && allowedHosts.length) {
+      const host = u.hostname.toLowerCase();
+      const ok = allowedHosts.some(h => {
+        const ah = String(h).toLowerCase();
+        return host === ah || host.endsWith('.' + ah);
+      });
+      if (!ok) return '';
+    }
+    return u.href;
+  } catch {
+    return '';
+  }
+}
+
+function closeRidgePopup({ clearSelection = true } = {}) {
+  if (ridgePopup) {
+    const prev = ridgePopup;
+    ridgePopup = null;
+    if (map.hasLayer(prev)) map.closePopup(prev);
+  }
+  if (clearSelection && selectedRidgeSectionId) {
+    selectRidgeSection(null);
+  }
+}
+
+function ridgeSectionPopupHTML(sec) {
+  if (!sec) return '';
+  const pct = Math.min(100, Math.max(0, Number(sec.pct) || 0));
+  const isDone = pct >= SECTION_DONE_PCT;
+  const subText = [sec.county, sec.region].filter(Boolean).join(' · ');
+
+  const badges = [];
+  if (sec.permit) {
+    badges.push(`<span class="ridge-badge ridge-badge-permit">${esc(sec.permit)}</span>`);
+  }
+  const extraTypes = (sec.trailTypes || []).filter(t => t && t !== 'Primary' && !(t === 'Restricted' && sec.permit));
+  if (sec.restricted && !sec.permit && !extraTypes.includes('Restricted')) {
+    extraTypes.push('Restricted');
+  }
+  for (const t of extraTypes) {
+    badges.push(`<span class="ridge-badge ridge-badge-type">${esc(t)}</span>`);
+  }
+
+  const alltrailsUrl = safeHttpUrl(sec.alltrailsUrl, ['alltrails.com']);
+  const exploreUrl = safeHttpUrl(formatAllTrailsExploreUrl(sec.uncoveredBbox || sec.bbox), ['alltrails.com']);
+  const brtUrl = safeHttpUrl(sec.brtUrl, ['ridgetrail.org']);
+
+  const ctas = [];
+  if (alltrailsUrl) {
+    ctas.push(`<a class="ridge-cta ridge-cta-primary" href="${esc(alltrailsUrl)}" target="_blank" rel="noopener noreferrer">AllTrails Route ↗</a>`);
+  }
+  if (exploreUrl) {
+    const cls = alltrailsUrl ? 'ridge-cta ridge-cta-secondary' : 'ridge-cta ridge-cta-primary';
+    ctas.push(`<a class="${cls}" href="${esc(exploreUrl)}" target="_blank" rel="noopener noreferrer">Explore Area on AllTrails ↗</a>`);
+  }
+
+  const links = [];
+  if (brtUrl) {
+    links.push(`<a href="${esc(brtUrl)}" target="_blank" rel="noopener noreferrer">Ridge Trail Guide ↗</a>`);
+  }
+  if (sec.endpoints?.start) {
+    const startUrl = formatGoogleMapsUrl(sec.endpoints.start.lat, sec.endpoints.start.lon);
+    if (startUrl) {
+      links.push(`<a href="${esc(startUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(sec.name)} start in Google Maps">Start ↗</a>`);
+    }
+  }
+  if (sec.endpoints?.end) {
+    const endUrl = formatGoogleMapsUrl(sec.endpoints.end.lat, sec.endpoints.end.lon);
+    if (endUrl) {
+      links.push(`<a href="${esc(endUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(sec.name)} end in Google Maps">End ↗</a>`);
+    }
+  }
+
+  const rightStat = isDone
+    ? `<span class="ridge-popup-done">Completed ✓</span>`
+    : `<span class="ridge-popup-left">${dispDist(sec.uncoveredKm)} left</span>`;
+
+  return `<div class="popup-name">${esc(sec.name)}</div>
+    ${subText ? `<div class="ridge-popup-sub">${esc(subText)}</div>` : ''}
+    ${badges.length ? `<div class="ridge-badges">${badges.join('')}</div>` : ''}
+    <div class="ridge-popup-bar-bg"><div class="ridge-popup-bar-fill${isDone ? ' done' : ''}" style="width:${pct.toFixed(1)}%"></div></div>
+    <div class="ridge-popup-stats">
+      <span class="ridge-popup-cov">${rawDist(sec.coveredKm).toFixed(1)}/${dispDist(sec.totalKm)} (${Math.round(pct)}%)</span>
+      ${rightStat}
+    </div>
+    ${ctas.length ? `<div class="ridge-cta-stack">${ctas.join('')}</div>` : ''}
+    ${links.length ? `<div class="ridge-meta-links">${links.join('')}</div>` : ''}`;
+}
+
+function getRidgeSectionAnchor(sec) {
+  if (!sec) return null;
+  if (sec.uncoveredRuns && sec.uncoveredRuns.length) {
+    let best = sec.uncoveredRuns[0];
+    for (const r of sec.uncoveredRuns) {
+      if (r.lengthKm > best.lengthKm) best = r;
+    }
+    if (best.coords && best.coords.length) {
+      const mid = best.coords[Math.floor(best.coords.length / 2)];
+      return L.latLng(mid[0], mid[1]);
+    }
+  }
+  if (sec.coveredRuns && sec.coveredRuns.length) {
+    const c0 = sec.coveredRuns[0];
+    if (c0.length) {
+      const mid = c0[Math.floor(c0.length / 2)];
+      return L.latLng(mid[0], mid[1]);
+    }
+  }
+  if (sec.center) return L.latLng(sec.center.lat, sec.center.lon);
+  return null;
+}
+
+function updateRidgeSelectionHighlight() {
+  if (ridgeHighlightLayer) {
+    map.removeLayer(ridgeHighlightLayer);
+    ridgeHighlightLayer = null;
+  }
+  if (!ridgeVisible || !selectedRidgeSectionId || !ridgeSegments) return;
+  const sec = ridgeSectionMap.get(selectedRidgeSectionId);
+  if (!sec) return;
+
+  const layers = [];
+  const covCoords = (sec.coveredRuns || []).filter(c => c.length >= 2);
+  const uncovCoords = (sec.uncoveredRuns || []).map(r => r.coords).filter(c => c.length >= 2);
+  if (covCoords.length) {
+    layers.push(L.polyline(covCoords, {
+      color: '#ffffff', weight: 6, opacity: 0.7, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
+    }));
+    layers.push(L.polyline(covCoords, {
+      color: '#d97706', weight: 3.5, opacity: 0.7, dashArray: '5 4', lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
+    }));
+  }
+  if (uncovCoords.length) {
+    layers.push(L.polyline(uncovCoords, {
+      color: '#ffffff', weight: 8, opacity: 0.95, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
+    }));
+    layers.push(L.polyline(uncovCoords, {
+      color: '#b45309', weight: 5, opacity: 0.98, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
+    }));
+  }
+  if (!layers.length) {
+    const fallback = (sec.pathIndices || [])
+      .map(pIdx => ridgeSegments[pIdx])
+      .filter(seg => seg && seg.length >= 2)
+      .map(seg => seg.map(c => [c.lat, c.lon]));
+    if (fallback.length) {
+      layers.push(L.polyline(fallback, {
+        color: '#ffffff', weight: 8, opacity: 0.95, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
+      }));
+      layers.push(L.polyline(fallback, {
+        color: '#b45309', weight: 5, opacity: 0.98, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
+      }));
+    }
+  }
+  if (layers.length) {
+    ridgeHighlightLayer = L.layerGroup(layers).addTo(map);
+  }
+}
+
+function selectRidgeSection(secId) {
+  selectedRidgeSectionId = (secId && ridgeSectionMap.has(secId)) ? secId : null;
+  if (selectedRidgeSectionId) {
+    if (selectedHikeId) selectHike(null);
+    if (hikePopup && map.hasLayer(hikePopup)) map.closePopup(hikePopup);
+  }
+  document.querySelector('.ridge-item.active')?.classList.remove('active');
+  if (selectedRidgeSectionId) {
+    for (const el of document.querySelectorAll('#ridge-list .ridge-item')) {
+      if (el.dataset.secId === selectedRidgeSectionId) {
+        el.classList.add('active');
+        if (sidebarTab === 'ridge') {
+          el.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+        }
+        break;
+      }
+    }
+  }
+  updateRidgeSelectionHighlight();
+}
+
+function showRidgeSectionPopup(secId, anchorLatLng) {
+  const sec = ridgeSectionMap.get(secId);
+  if (!sec) return;
+  const anchor = anchorLatLng
+    ? L.latLng(anchorLatLng.lat, anchorLatLng.lng !== undefined ? anchorLatLng.lng : anchorLatLng.lon)
+    : getRidgeSectionAnchor(sec);
+  if (!anchor) return;
+
+  // Clear reference before closing any previous popup so its remove listener
+  // does not clear the newly selected section.
+  closeRidgePopup({ clearSelection: false });
+  selectRidgeSection(sec.id);
+
+  const maxW = Math.min(276, Math.max(200, window.innerWidth - 64));
+  const minW = Math.min(220, Math.max(180, window.innerWidth - 80));
+  const popup = L.popup({
+    className: 'cairn-ridge-popup',
+    maxWidth: maxW,
+    minWidth: minW,
+    autoPanPaddingTopLeft: [16, 16],
+    autoPanPaddingBottomRight: [16, isNarrow() ? 104 : 32],
+  })
+  .setLatLng(anchor)
+  .setContent(ridgeSectionPopupHTML(sec))
+  .openOn(map);
+
+  ridgePopup = popup;
+  popup.on('remove', () => {
+    if (ridgePopup === popup) {
+      ridgePopup = null;
+      selectRidgeSection(null);
+    }
+  });
+}
+
+function findNearestRidgeSection(latlng) {
+  if (!latlng || !ridgeDetail?.sections?.length || !ridgeSegments?.length) return null;
+  const pLat = latlng.lat;
+  const pLon = latlng.lng !== undefined ? latlng.lng : latlng.lon;
+  if (!Number.isFinite(pLat) || !Number.isFinite(pLon)) return null;
+  const latM = 111320;
+  const lonM = 111320 * Math.cos(pLat * Math.PI / 180);
+  let bestSecId = null;
+  let bestD2 = Infinity;
+
+  for (const sec of ridgeDetail.sections) {
+    const box = sec.bbox;
+    if (box) {
+      const dLatDeg = pLat < box.minLat ? (box.minLat - pLat) : (pLat > box.maxLat ? (pLat - box.maxLat) : 0);
+      const dLonDeg = pLon < box.minLon ? (box.minLon - pLon) : (pLon > box.maxLon ? (pLon - box.maxLon) : 0);
+      const bdy = dLatDeg * latM;
+      const bdx = dLonDeg * lonM;
+      if (bdx * bdx + bdy * bdy >= bestD2) continue;
+    }
+    for (const pIdx of (sec.pathIndices || [])) {
+      const seg = ridgeSegments[pIdx];
+      if (!seg || seg.length < 2) continue;
+      const ownerId = (pathToSectionId && pathToSectionId[pIdx]) || sec.id;
+      for (let i = 1; i < seg.length; i++) {
+        const a = seg[i - 1];
+        const b = seg[i];
+        const px = (pLon - a.lon) * lonM;
+        const py = (pLat - a.lat) * latM;
+        const bx = (b.lon - a.lon) * lonM;
+        const by = (b.lat - a.lat) * latM;
+        const len2 = bx * bx + by * by;
+        const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, (px * bx + py * by) / len2));
+        const dx = px - t * bx;
+        const dy = py - t * by;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestSecId = ownerId;
+        }
+      }
+    }
+  }
+  return bestSecId;
 }
 
 function buildRidgeLayer() {
   if (!ensureRidgeData()) return;
+  if (!ridgeDetail) {
+    ridgeDetail = computeRidgeCoverageDetail(hikes, ridgeSegments, ridgeSectionsMeta, ridgeCoverageSamples, hikePoints);
+    indexRidgeDetail(ridgeDetail);
+    lastCoverageKey = coverageFingerprint();
+  }
   if (ridgeLayer) {
     map.removeLayer(ridgeLayer);
     ridgeLayer = null;
   }
-  const ridgePopup = ridgePopupHTML();
-  // Barbershop pattern: white casing underneath + black dashed on top.
-  // Consolidate all segments into two Leaflet Multi-Polylines instead of 276 separate layers.
-  const multiCoords = ridgeSegments.map(seg => seg.map(c => [c.lat, c.lon]));
-  const baseLine = L.polyline(multiCoords, {
-    color: '#ffffff', weight: 3, opacity: 0.9, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false
-  });
-  const topLine = L.polyline(multiCoords, {
-    color: '#1a1a1a', weight: 2, opacity: 0.85, dashArray: '5 5', lineCap: 'round', lineJoin: 'round', pane: 'ridgePane'
-  });
-  ridgeLayer = L.layerGroup([baseLine, topLine]);
-  ridgeLayer.addTo(map);
-  topLine.bindPopup(ridgePopup);
+  const layers = [];
+
+  // Covered stretches: softer dimmed dashed line since hike tracks cover them in overlayPane.
+  const coveredCoords = ridgeDetail.coveredRuns.map(r => r.coords).filter(c => c.length >= 2);
+  if (coveredCoords.length) {
+    layers.push(L.polyline(coveredCoords, {
+      color: '#6b5e4a',
+      weight: 2,
+      opacity: 0.35,
+      dashArray: '4 4',
+      lineCap: 'round',
+      lineJoin: 'round',
+      pane: 'ridgePane',
+      interactive: false,
+    }));
+  }
+
+  // Uncovered stretches: crisp high-contrast barbershop style standing out on Esri Topo.
+  const uncoveredCoords = ridgeDetail.uncoveredRuns.map(r => r.coords).filter(c => c.length >= 2);
+  if (uncoveredCoords.length) {
+    layers.push(L.polyline(uncoveredCoords, {
+      color: '#ffffff',
+      weight: 3.5,
+      opacity: 0.92,
+      lineCap: 'round',
+      lineJoin: 'round',
+      pane: 'ridgePane',
+      interactive: false,
+    }));
+    layers.push(L.polyline(uncoveredCoords, {
+      color: '#2b1d12',
+      weight: 2.5,
+      opacity: 0.95,
+      dashArray: '6 5',
+      lineCap: 'round',
+      lineJoin: 'round',
+      pane: 'ridgePane',
+      interactive: false,
+    }));
+  }
+
+  // Single consolidated invisible hit Multi-Polyline in ridgePane (below hike hit lines in overlayPane).
+  const hitCoords = Array.isArray(RIDGE_STATIC) ? RIDGE_STATIC.filter(seg => Array.isArray(seg) && seg.length >= 2) : [];
+  if (hitCoords.length) {
+    const hitLine = L.polyline(hitCoords, {
+      color: '#000',
+      weight: 16,
+      opacity: 0.001,
+      pane: 'ridgePane',
+      bubblingMouseEvents: false,
+    });
+    hitLine.on('click', (e) => {
+      if (Date.now() < suppressClickUntil) return;
+      L.DomEvent.stopPropagation(e);
+      $('stats-chip')?.classList.remove('expanded');
+      const bestSecId = findNearestRidgeSection(e.latlng);
+      if (bestSecId) showRidgeSectionPopup(bestSecId, e.latlng);
+    });
+    layers.push(hitLine);
+  }
+
+  ridgeLayer = L.layerGroup(layers).addTo(map);
+  updateRidgeSelectionHighlight();
 }
 
 // ── ridge matching & snapped view (via geo.mjs) ────────────────────
@@ -1037,9 +1509,35 @@ function classifyHikeAgainstRidge(h) {
 
 // ── coverage computation ──────────────────────────────────────────
 function recomputeCoverage() {
-  if (!ridgeSegments || !hikes.length) return;
-  ridgeCoverageKm = recomputeCoverageKm(hikes, ridgeSegments, ridgeCoverageSamples, hikePoints);
+  if (!ensureRidgeData()) return;
+  const covKey = coverageFingerprint();
+  if (ridgeDetail && lastCoverageKey === covKey) {
+    if (ridgeVisible && !ridgeLayer) {
+      buildRidgeLayer();
+    }
+    updateCoverageUI();
+    markRidgeSidebarDirty();
+    return;
+  }
+  ridgeDetail = computeRidgeCoverageDetail(
+    hikes,
+    ridgeSegments,
+    ridgeSectionsMeta,
+    ridgeCoverageSamples,
+    hikePoints
+  );
+  indexRidgeDetail(ridgeDetail);
+  ridgeCoverageKm = ridgeDetail.coveredKm;
+  lastCoverageKey = covKey;
+  if (ridgeVisible) {
+    buildRidgeLayer();
+  }
   updateCoverageUI();
+  markRidgeSidebarDirty();
+  if (ridgePopup && map.hasLayer(ridgePopup) && selectedRidgeSectionId) {
+    const sec = ridgeSectionMap.get(selectedRidgeSectionId);
+    if (sec) ridgePopup.setContent(ridgeSectionPopupHTML(sec));
+  }
 }
 
 function updateCoverageUI() { renderChip(); }
@@ -1069,7 +1567,7 @@ function renderChip() {
   totalLine.append(lblTotal, distStr + ' · ' + elevStrShort);
   const bartGroup = $('chip-bart-group');
   const bartLine = $('chip-bart-line');
-  const bartOn = ridgeVisible && ridgeCoverageKm !== null && ridgeTotalKm !== null;
+  const bartOn = ridgeVisible && ridgeCoverageKm !== null && ridgeTotalKm !== null && ridgeTotalKm > 0;
   if (bartOn) {
     const pct = Math.min(100, (ridgeCoverageKm / ridgeTotalKm) * 100);
     const miles = rawDist(ridgeCoverageKm).toFixed(1) + '/' + rawDist(ridgeTotalKm).toFixed(1) + ' ' + distUnit();
@@ -1112,6 +1610,8 @@ function showHikePopup(idOrIdx, anchorLatLng) {
   const pts = h.snapped && ensureRidgeData() ? snappedView(h).coords : h.coords;
   if (!pts?.length) return;
 
+  closeRidgePopup();
+
   const p0 = pts[0];
   const anchor = anchorLatLng
     ? L.latLng(anchorLatLng.lat, anchorLatLng.lng !== undefined ? anchorLatLng.lng : anchorLatLng.lon)
@@ -1146,12 +1646,22 @@ function isHikePopupOpen() {
 
 // ── render hikes ──────────────────────────────────────────────────
 function renderAll() {
+  const covKey = coverageFingerprint();
+  const keepRidgeLayers = !!(ridgeVisible && ridgeLayer && ridgeDetail && lastCoverageKey === covKey);
   map.eachLayer(l => {
-    if (l !== locateLayer && (l instanceof L.Polyline || l instanceof L.CircleMarker || l instanceof L.LayerGroup)) {
+    if (l === locateLayer || locateLayer?.hasLayer?.(l)) return;
+    if (keepRidgeLayers) {
+      if (l === ridgeLayer || ridgeLayer?.hasLayer?.(l)) return;
+      if (l === ridgeHighlightLayer || ridgeHighlightLayer?.hasLayer?.(l)) return;
+    }
+    if (l instanceof L.Polyline || l instanceof L.CircleMarker || l instanceof L.LayerGroup) {
       map.removeLayer(l);
     }
   });
-  if(ridgeVisible&&ridgeLayer) ridgeLayer.addTo(map);
+  if (!keepRidgeLayers) {
+    ridgeLayer = null;
+    ridgeHighlightLayer = null;
+  }
   if (coordPopup && map.hasLayer(coordPopup) && coordPopup.getLatLng()) {
     coordMarker = L.circleMarker(coordPopup.getLatLng(), {
       radius: 5,
@@ -1250,8 +1760,12 @@ function renderAll() {
     if (hikePopup && map.hasLayer(hikePopup)) map.closePopup(hikePopup);
     if ($('elev-panel')?.classList.contains('open')) closeElev();
   }
-  updateSidebar(); updateStats();
-  if(ridgeVisible&&ridgeSegments) recomputeCoverage();
+  updateSidebar();
+  if (ensureRidgeData() && (ridgeVisible || ridgeDetail)) {
+    recomputeCoverage();
+  } else {
+    updateStats();
+  }
 }
 
 function popupHTML(h,i){
@@ -1439,6 +1953,245 @@ function expandStatsChip() {
   $('stats-chip')?.classList.add('expanded');
 }
 function onSidebarFilterChange() { updateSidebar(); }
+function onRidgeFilterChange() { updateRidgeSidebar(); }
+
+let ridgeSearchTimer = null;
+function onRidgeSearchInput() {
+  clearTimeout(ridgeSearchTimer);
+  ridgeSearchTimer = setTimeout(() => {
+    ridgeSearchTimer = null;
+    updateRidgeSidebar();
+  }, 100);
+}
+
+function onSidebarTabKey(e) {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+  const tabs = Array.from(document.querySelectorAll('.sidebar-tabs [role="tab"]'));
+  if (!tabs.length) return;
+  const curIdx = tabs.indexOf(document.activeElement);
+  let nextIdx = curIdx >= 0 ? curIdx : 0;
+  if (e.key === 'ArrowRight') nextIdx = (nextIdx + 1) % tabs.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (nextIdx - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = tabs.length - 1;
+  e.preventDefault();
+  const target = tabs[nextIdx];
+  if (!target) return;
+  target.focus();
+  setSidebarTab(target.id === 'tab-ridge' ? 'ridge' : 'hikes');
+}
+
+async function setSidebarTab(tab) {
+  const next = tab === 'ridge' ? 'ridge' : 'hikes';
+  sidebarTab = next;
+  const isRidge = next === 'ridge';
+  const tabHikes = $('tab-hikes');
+  const tabRidge = $('tab-ridge');
+  tabHikes?.classList.toggle('active', !isRidge);
+  tabRidge?.classList.toggle('active', isRidge);
+  tabHikes?.setAttribute('aria-selected', isRidge ? 'false' : 'true');
+  tabRidge?.setAttribute('aria-selected', isRidge ? 'true' : 'false');
+  tabHikes?.setAttribute('tabindex', isRidge ? '-1' : '0');
+  tabRidge?.setAttribute('tabindex', isRidge ? '0' : '-1');
+
+  const panelHikes = $('panel-hikes');
+  const panelRidge = $('panel-ridge');
+  if (panelHikes) panelHikes.hidden = isRidge;
+  if (panelRidge) panelRidge.hidden = !isRidge;
+  $('add-more-btn').style.display = isRidge ? 'none' : (hikes.length ? 'block' : 'none');
+
+  if (isRidge) {
+    $('drop-zone')?.classList.add('hidden');
+    if (!ensureRidgeData()) {
+      $('ridge-list').innerHTML = '<div class="empty-sidebar">Loading Ridge Trail sections…</div>';
+      await loadRidgeStatic();
+      if (sidebarTab !== 'ridge') return;
+    }
+    if (!ensureRidgeData()) {
+      $('ridge-list').innerHTML = '<div class="empty-sidebar">Could not load Ridge Trail data</div>';
+      return;
+    }
+    if (!ridgeVisible) {
+      const cb = $('ridge-checkbox');
+      if (cb) cb.checked = true;
+      await toggleRidgeTrail(true);
+      if (sidebarTab !== 'ridge') return;
+    } else if (!ridgeDetail) {
+      recomputeCoverage();
+    }
+    if (ridgeSidebarDirty) {
+      updateRidgeSidebar();
+    }
+  } else {
+    if (!hikes.length) {
+      closeRidgePopup();
+      $('drop-zone')?.classList.remove('hidden');
+    }
+  }
+}
+
+function filterRidgeSections() {
+  const allSections = ridgeDetail?.sections || [];
+  const q = ($('ridge-search')?.value || '').trim().toLowerCase();
+  const regionVal = $('ridge-region')?.value || 'all';
+  const statusVal = $('ridge-status')?.value || 'remaining';
+  const displayed = allSections.filter(sec => {
+    if (regionVal !== 'all' && sec.region !== regionVal) return false;
+    const pct = Number(sec.pct) || 0;
+    if (statusVal === 'remaining' && pct >= SECTION_DONE_PCT) return false;
+    if (statusVal === 'partial' && !(pct > 0 && pct < SECTION_DONE_PCT)) return false;
+    if (statusVal === 'untouched' && pct !== 0) return false;
+    if (statusVal === 'completed' && pct < SECTION_DONE_PCT) return false;
+    if (q) {
+      const hay = sec._searchText ?? [sec.name, sec.county, sec.region, sec.parkManagers, sec.permit]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  return { allSections, displayed };
+}
+
+function updateRidgeCountBadge(displayedCount, allSections) {
+  const countEl = $('ridge-count');
+  if (!countEl) return;
+  if (!Array.isArray(allSections) || !allSections.length) {
+    countEl.textContent = '—';
+    countEl.title = 'Ridge Trail sections';
+    return;
+  }
+  const total = allSections.length;
+  const remaining = allSections.reduce((n, s) => n + ((Number(s.pct) || 0) < SECTION_DONE_PCT ? 1 : 0), 0);
+  countEl.textContent = displayedCount === total
+    ? String(total)
+    : `${displayedCount}/${total}`;
+  countEl.title = displayedCount === total
+    ? `${remaining} remaining of ${total} sections`
+    : `${displayedCount} matching · ${remaining} remaining of ${total} sections`;
+}
+
+function markRidgeSidebarDirty() {
+  if (sidebarTab === 'ridge') {
+    updateRidgeSidebar();
+    return;
+  }
+  ridgeSidebarDirty = true;
+  if (!ridgeDetail || !Array.isArray(ridgeDetail.sections)) {
+    updateRidgeCountBadge(0, null);
+    return;
+  }
+  const { allSections, displayed } = filterRidgeSections();
+  updateRidgeCountBadge(displayed.length, allSections);
+}
+
+function updateRidgeSidebar() {
+  const list = $('ridge-list');
+  if (!list) return;
+  if (!ridgeDetail || !Array.isArray(ridgeDetail.sections)) {
+    updateRidgeCountBadge(0, null);
+    return;
+  }
+  ridgeSidebarDirty = false;
+  const sortMode = $('ridge-sort')?.value || 'uncovered';
+  const { allSections, displayed } = filterRidgeSections();
+
+  let refPt = null;
+  const distBySec = new Map();
+  if (sortMode === 'nearest') {
+    const rawRef = lastLocatedLatLng || map.getCenter();
+    if (rawRef && Number.isFinite(rawRef.lat)) {
+      refPt = { lat: rawRef.lat, lon: rawRef.lng !== undefined ? rawRef.lng : rawRef.lon };
+      for (const sec of displayed) {
+        distBySec.set(sec.id, sec.center ? haversine(refPt, sec.center) : Infinity);
+      }
+    }
+  }
+
+  displayed.sort((a, b) => {
+    if (sortMode === 'nearest') {
+      const da = distBySec.get(a.id) ?? Infinity;
+      const db = distBySec.get(b.id) ?? Infinity;
+      if (da !== db) return da - db;
+      return (a.sectionNumber ?? 9999) - (b.sectionNumber ?? 9999);
+    }
+    if (sortMode === 'almost') {
+      const aDone = (a.pct || 0) >= SECTION_DONE_PCT ? 1 : 0;
+      const bDone = (b.pct || 0) >= SECTION_DONE_PCT ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      if (b.pct !== a.pct) return (b.pct || 0) - (a.pct || 0);
+      return (a.uncoveredKm || 0) - (b.uncoveredKm || 0);
+    }
+    if (sortMode === 'shortest') {
+      const aDone = (a.pct || 0) >= SECTION_DONE_PCT ? 1 : 0;
+      const bDone = (b.pct || 0) >= SECTION_DONE_PCT ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      if (a.uncoveredKm !== b.uncoveredKm) return (a.uncoveredKm || 0) - (b.uncoveredKm || 0);
+      return (a.sectionNumber ?? 9999) - (b.sectionNumber ?? 9999);
+    }
+    if (sortMode === 'order') {
+      const diff = (a.sectionNumber ?? 9999) - (b.sectionNumber ?? 9999);
+      return diff !== 0 ? diff : String(a.id).localeCompare(String(b.id));
+    }
+    // Default: 'uncovered' (Most uncovered)
+    if (b.uncoveredKm !== a.uncoveredKm) return (b.uncoveredKm || 0) - (a.uncoveredKm || 0);
+    return (a.sectionNumber ?? 9999) - (b.sectionNumber ?? 9999);
+  });
+
+  updateRidgeCountBadge(displayed.length, allSections);
+
+  if (!displayed.length) {
+    list.innerHTML = '<div class="empty-sidebar">No Ridge sections match the current filter</div>';
+    return;
+  }
+
+  list.innerHTML = displayed.map(sec => {
+    const sid = esc(sec.id);
+    const pct = Math.min(100, Math.max(0, Number(sec.pct) || 0));
+    const isDone = pct >= SECTION_DONE_PCT;
+    const distKmAway = sortMode === 'nearest' ? distBySec.get(sec.id) : null;
+    const locLabel = [sec.county || sec.region || '', Number.isFinite(distKmAway) ? `${dispDist(distKmAway)} away` : '']
+      .filter(Boolean)
+      .join(' · ');
+    const permitHtml = sec.permit
+      ? `<span class="ridge-badge ridge-badge-permit">${esc(sec.permit)}</span>`
+      : '';
+    const statsHtml = isDone
+      ? `<span class="ridge-stat-done">Done ✓</span><span class="ridge-stat-cov">${dispDist(sec.totalKm)}</span>`
+      : `<span class="ridge-stat-left">${dispDist(sec.uncoveredKm)} left</span><span class="ridge-stat-cov">${rawDist(sec.coveredKm).toFixed(1)}/${dispDist(sec.totalKm)} (${Math.round(pct)}%)</span>`;
+
+    return `
+    <div class="ridge-item${sec.id === selectedRidgeSectionId ? ' active' : ''}" data-sec-id="${sid}" role="button" tabindex="0">
+      <div class="ridge-item-name" title="${esc(sec.name)}">${esc(sec.name)}</div>
+      <div class="ridge-item-sub">${locLabel ? `<span>${esc(locLabel)}</span>` : ''}${permitHtml}</div>
+      <div class="ridge-mini-bar"><div class="ridge-mini-fill${isDone ? ' done' : ''}" style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="ridge-item-stats">${statsHtml}</div>
+    </div>`;
+  }).join('');
+}
+
+async function focusRidgeSection(secId) {
+  if (!secId) return;
+  if (ridgeDetail && !ridgeSectionMap.has(secId)) return;
+  if (!ridgeVisible) {
+    await toggleRidgeTrail(true);
+  }
+  const sec = ridgeSectionMap.get(secId);
+  if (!sec) return;
+  $('drop-zone')?.classList.add('hidden');
+  const box = sec.uncoveredBbox || sec.bbox;
+  if (box) {
+    map.fitBounds(
+      [[box.minLat, box.minLon], [box.maxLat, box.maxLon]],
+      { padding: [40, 40], maxZoom: 15 }
+    );
+  }
+  const anchor = getRidgeSectionAnchor(sec);
+  showRidgeSectionPopup(secId, anchor);
+  if (isNarrow()) closeHikeList();
+}
+
 async function toggleRidgeFilter() {
   ridgeFilterOn = !ridgeFilterOn;
   const btn = $('filter-ridge');
@@ -1484,7 +2237,7 @@ function updateSidebar(){
   $('hike-count').textContent = displayed.length === hikes.length
     ? String(hikes.length)
     : `${displayed.length}/${hikes.length}`;
-  $('add-more-btn').style.display='block';
+  $('add-more-btn').style.display = sidebarTab === 'hikes' ? 'block' : 'none';
   if (!displayed.length) {
     list.innerHTML='<div class="empty-sidebar">No hikes match the current filter</div>';
     return;
@@ -1525,10 +2278,14 @@ narrowMql.addEventListener('change', e => {
 });
 
 // ── elevation profile ─────────────────────────────────────────────
-function showElev(idOrIdx){
+function showElev(idOrIdx, { preservePopup = false } = {}){
   const i = resolveHikeIdx(idOrIdx);
   const h=hikes[i]; if(!h) return;
-  map.closePopup(); selectHike(h.id);
+  if (!preservePopup) {
+    if (selectedRidgeSectionId) selectRidgeSection(null);
+    map.closePopup();
+    selectHike(h.id);
+  }
   const coords=h.coords, step=Math.max(1,Math.floor(coords.length/300));
   // Sample every `step`th point, but always include the final point so the
   // x-axis reaches the full distance (its last tick is the hike total).
@@ -1674,6 +2431,7 @@ function locateMe() {
       locateBusy = false;
       if (btn) btn.disabled = false;
       const { latitude, longitude, accuracy } = pos.coords;
+      lastLocatedLatLng = { lat: latitude, lon: longitude };
       if (locateLayer) { map.removeLayer(locateLayer); locateLayer = null; }
       const dot = L.marker([latitude, longitude], {
         icon: L.divIcon({ className: 'locate-dot', iconSize: [16, 16] }),
@@ -1691,6 +2449,7 @@ function locateMe() {
       // Cap at z=15 so a low-accuracy fix doesn't fly to street level.
       const targetZoom = Math.min(15, Math.max(map.getZoom(), 13));
       map.setView([latitude, longitude], targetZoom);
+      if ($('ridge-sort')?.value === 'nearest' && ridgeDetail) markRidgeSidebarDirty();
     },
     (err) => {
       locateBusy = false;
@@ -1713,14 +2472,16 @@ let coordPopup = null;
 let suppressClickUntil = 0;
 
 function formatGoogleMapsUrl(lat, lon) {
-  return `https://www.google.com/maps/search/?api=1&query=${Number(lat).toFixed(6)},${Number(lon).toFixed(6)}`;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return '';
+  return `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lon.toFixed(6)}`;
 }
 
 function showCoordPopup(latlng) {
-  if (!latlng || typeof latlng.lat !== 'number' || typeof latlng.lng !== 'number') return;
+  if (!latlng || !Number.isFinite(latlng.lat) || !Number.isFinite(latlng.lng)) return;
   const lat = latlng.lat;
   const lng = latlng.lng;
   const gmapsUrl = formatGoogleMapsUrl(lat, lng);
+  if (!gmapsUrl) return;
   const coordText = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
 
   if (coordMarker) {
@@ -2038,7 +2799,8 @@ function clearAll(){
   } else {
     batchApplyOps(entries);
   }
-  closeElev(); ridgeCoverageKm=null;
+  closeElev();
+  ridgeCoverageKm = ridgeDetail ? ridgeDetail.coveredKm : null;
   syncEmptyState();
   renderChip();
   // renderAll() inside batchApplyOps also clears map layers.
@@ -2051,8 +2813,10 @@ function clearAll(){
 // in the same state as Clear All, and undoing back up restores the chrome.
 function syncEmptyState(){
   const empty = !hikes.length;
-  $('drop-zone').classList.toggle('hidden', !empty);
-  $('add-more-btn').style.display = empty ? 'none' : 'block';
+  const showDrop = empty && sidebarTab !== 'ridge';
+  if (showDrop) closeRidgePopup();
+  $('drop-zone').classList.toggle('hidden', !showDrop);
+  $('add-more-btn').style.display = (empty || sidebarTab !== 'hikes') ? 'none' : 'block';
   if (empty) $('hike-count').textContent = '0';
 }
 
@@ -2214,8 +2978,26 @@ document.addEventListener('keydown',e=>{
   if($('modal-settings').classList.contains('open')){closeSettings();return;}
   if($('sidebar').classList.contains('open')){closeHikeList();return;}
   if($('stats-chip').classList.contains('expanded')){$('stats-chip').classList.remove('expanded');return;}
+  if(ridgePopup && map.hasLayer(ridgePopup)){closeRidgePopup();return;}
   if($('elev-panel').classList.contains('open')){closeElev();}
 });
+
+// Delegated click & keyboard handlers for Ridge Trail section cards (no inline handlers).
+(function wireRidgeListEvents() {
+  const list = $('ridge-list');
+  if (!list) return;
+  list.addEventListener('click', (e) => {
+    const secId = e.target.closest('.ridge-item')?.dataset.secId;
+    if (secId) focusRidgeSection(secId);
+  });
+  list.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const secId = e.target.closest('.ridge-item')?.dataset.secId;
+    if (!secId) return;
+    e.preventDefault();
+    focusRidgeSection(secId);
+  });
+})();
 
 // Stats chip: tap collapsed pill to expand, ✕ (or map click) to collapse.
 (function wireChip(){
@@ -2311,7 +3093,7 @@ document.addEventListener('keydown',e=>{
 
   // Clear hike selection when popup is closed (unless elevation profile is active)
   map.on('popupclose', (e) => {
-    if (e.popup === coordPopup) return;
+    if (e.popup === coordPopup || e.popup === ridgePopup) return;
     const elevOpen = $('elev-panel')?.classList.contains('open');
     if (elevOpen) return;
     setTimeout(() => {
@@ -2344,8 +3126,11 @@ if (hikes.length) {
   fitAllHikes();
 }
 if (ridgeInitial || hikes.some(h => h.snapped)) {
-  loadRidgeStatic().then(() => {
-    if (ridgeInitial) toggleRidgeTrail(true);
+  loadRidgeStatic().then((paths) => {
+    if (!paths?.length) return;
+    const cb = $('ridge-checkbox');
+    const wantRidge = cb ? cb.checked : (localStorage.getItem(RIDGE_KEY) !== '0');
+    if (wantRidge) toggleRidgeTrail(true);
     else renderAll();
   });
 }
@@ -2451,6 +3236,20 @@ window.editHike = editHike;
 window.saveHikeEdit = saveHikeEdit;
 window.cancelHikeEdit = cancelHikeEdit;
 window.onSidebarFilterChange = onSidebarFilterChange;
+window.onRidgeFilterChange = onRidgeFilterChange;
+window.onRidgeSearchInput = onRidgeSearchInput;
+window.onSidebarTabKey = onSidebarTabKey;
+window.setSidebarTab = setSidebarTab;
+window.focusRidgeSection = focusRidgeSection;
+window.showRidgeSectionPopup = showRidgeSectionPopup;
+window.selectRidgeSection = selectRidgeSection;
+window.selectedRidgeSectionId = () => selectedRidgeSectionId;
+window.ridgeSectionPopupHTML = ridgeSectionPopupHTML;
+window.safeHttpUrl = safeHttpUrl;
+window.getRidgeDetail = () => ridgeDetail;
+window.parseRidgeData = parseRidgeData;
+window.computeRidgeCoverageDetail = computeRidgeCoverageDetail;
+window.formatAllTrailsExploreUrl = formatAllTrailsExploreUrl;
 window.toggleRidgeFilter = toggleRidgeFilter;
 window.handleActionKey = handleActionKey;
 window.handleHikeItemKey = handleHikeItemKey;

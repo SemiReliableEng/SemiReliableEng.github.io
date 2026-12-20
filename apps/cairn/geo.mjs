@@ -25,13 +25,19 @@ export const TILE_PREFETCH_ZOOMS = [10, 11, 12, 13, 14, 15];
 
 // ── 1. Distance & Basic Geo Helpers ──────────────────────────────────────────
 
-export function haversine(a, b) {
+const DEG_TO_RAD = Math.PI / 180;
+
+function haversineScalars(aLat, aLon, bLat, bLon) {
   const R = 6371;
-  const dLat = (b.lat - a.lat) * Math.PI / 180;
-  const dLon = (b.lon - a.lon) * Math.PI / 180;
+  const dLat = (bLat - aLat) * DEG_TO_RAD;
+  const dLon = (bLon - aLon) * DEG_TO_RAD;
   const x = Math.sin(dLat / 2) ** 2 +
-    Math.cos(a.lat * Math.PI / 180) * Math.cos(b.lat * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+    Math.cos(aLat * DEG_TO_RAD) * Math.cos(bLat * DEG_TO_RAD) * Math.sin(dLon / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+}
+
+export function haversine(a, b) {
+  return haversineScalars(a.lat, a.lon, b.lat, b.lon);
 }
 
 export function distM(a, b) {
@@ -508,6 +514,25 @@ export function projectOntoRidge(p, maxDist, index, arcs = lastRidgeArcs) {
   };
 }
 
+const ridgeEdgeIndexCache = new WeakMap();
+
+export function findRidgePathAtPoint(lat, lon, edgeIndex = null, ridgeSegments = null, maxDistM = 60) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(maxDistM) || maxDistM <= 0) {
+    return -1;
+  }
+  let idx = edgeIndex;
+  if (!idx || !idx.grid || !idx.edges) {
+    if (!Array.isArray(ridgeSegments) || !ridgeSegments.length) return -1;
+    idx = ridgeEdgeIndexCache.get(ridgeSegments);
+    if (!idx) {
+      idx = buildRidgeEdgeIndex(ridgeSegments);
+      ridgeEdgeIndexCache.set(ridgeSegments, idx);
+    }
+  }
+  const pr = projectOntoRidge({ lat, lon }, maxDistM, idx, null);
+  return pr ? pr.segIdx : -1;
+}
+
 export function pointAtArc(segIdx, arc, ridgeSegmentsOrArcs = null, maybeArcs = null) {
   let segs = lastRidgeSegments;
   let arcs = lastRidgeArcs;
@@ -916,6 +941,59 @@ export function buildSnappedView(coordsOrHike, match = null, ridgeSegments = las
 
 const coverageSamplesCache = new WeakMap();
 
+export const MIN_UNCOVERED_GAP_KM = 0.15; // ignore <150 m isolated GPS-jitter slivers in uncovered runs
+const SECTION_DONE_PCT = 98;
+
+function makeFallbackSections(count) {
+  return Array.from({ length: count }, (_, idx) => ({
+    id: `sec-${idx}`,
+    sectionNumber: idx + 1,
+    name: `Ridge Trail Segment ${idx + 1}`,
+    region: '',
+    county: '',
+    trailTypes: ['Primary'],
+    restricted: false,
+    pathIndices: [idx],
+  }));
+}
+
+export function parseRidgeData(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray(raw.paths)) {
+    const paths = raw.paths;
+    const sections = Array.isArray(raw.sections) ? raw.sections : [];
+    return { version: raw.version || 2, paths, sections };
+  }
+  if (Array.isArray(raw)) {
+    return { version: 1, paths: raw, sections: makeFallbackSections(raw.length) };
+  }
+  return { version: 2, paths: [], sections: [] };
+}
+
+export function formatAllTrailsExploreUrl(bbox, { padRatio = 0.18, minPadDeg = 0.008 } = {}) {
+  if (!bbox || !Number.isFinite(bbox.minLat) || !Number.isFinite(bbox.maxLat) ||
+      !Number.isFinite(bbox.minLon) || !Number.isFinite(bbox.maxLon)) {
+    return 'https://www.alltrails.com/explore';
+  }
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const minLat = clamp(bbox.minLat, -90, 90);
+  const maxLat = clamp(bbox.maxLat, -90, 90);
+  const minLon = clamp(bbox.minLon, -180, 180);
+  const maxLon = clamp(bbox.maxLon, -180, 180);
+  const safePadRatio = Number.isFinite(padRatio) && padRatio >= 0 ? padRatio : 0.18;
+  const safeMinPad = Number.isFinite(minPadDeg) && minPadDeg >= 0 ? minPadDeg : 0.008;
+  const latSpan = Math.max(0, maxLat - minLat);
+  const lonSpan = Math.max(0, maxLon - minLon);
+  const midLat = (minLat + maxLat) / 2;
+  const cosLat = Math.max(0.2, Math.cos(midLat * DEG_TO_RAD));
+  const latPad = Math.max(safeMinPad, latSpan * safePadRatio);
+  const lonPad = Math.max(safeMinPad / cosLat, lonSpan * safePadRatio);
+  const n = clamp(maxLat + latPad, -90, 90).toFixed(5);
+  const s = clamp(minLat - latPad, -90, 90).toFixed(5);
+  const w = clamp(minLon - lonPad, -180, 180).toFixed(5);
+  const e = clamp(maxLon + lonPad, -180, 180).toFixed(5);
+  return `https://www.alltrails.com/explore?b_tl_lat=${n}&b_tl_lng=${w}&b_br_lat=${s}&b_br_lng=${e}`;
+}
+
 export function buildRidgeCoverageSamples(ridgeSegments) {
   if (!Array.isArray(ridgeSegments) || !ridgeSegments.length) {
     return {
@@ -923,59 +1001,119 @@ export function buildRidgeCoverageSamples(ridgeSegments) {
       lons: new Float64Array(0),
       bLats: new Int32Array(0),
       bLons: new Int32Array(0),
-      lonMs: new Float64Array(0),
-      pieceKms: new Float64Array(0),
+      lonMs: new Float32Array(0),
+      pieceKms: new Float32Array(0),
+      pathOffsets: new Int32Array(1),
+      pathEdgeOffsets: new Int32Array(1),
+      edgeSampleOffsets: new Int32Array(1),
+      pathTotalKms: new Float64Array(0),
+      pathBboxes: new Float64Array(0),
+      pathCoords: [],
       count: 0,
       totalKm: 0,
     };
   }
 
   const BUCKET = RIDGE_BUCKET;
-  const edgeKms = [];
-  const edgeCounts = [];
-  let totalSamples = 0;
-  let totalKm = 0;
-
-  for (let sIdx = 0; sIdx < ridgeSegments.length; sIdx++) {
+  const numPaths = ridgeSegments.length;
+  const pathEdgeOffsets = new Int32Array(numPaths + 1);
+  let totalEdges = 0;
+  for (let sIdx = 0; sIdx < numPaths; sIdx++) {
+    pathEdgeOffsets[sIdx] = totalEdges;
     const seg = ridgeSegments[sIdx];
-    for (let i = 1; i < seg.length; i++) {
-      const rawA = seg[i - 1];
-      const rawB = seg[i];
-      const a = Array.isArray(rawA) ? { lat: rawA[0], lon: rawA[1] } : rawA;
-      const b = Array.isArray(rawB) ? { lat: rawB[0], lon: rawB[1] } : rawB;
-      const edgeKm = haversine(a, b);
-      const n = Math.max(1, Math.ceil(edgeKm * 1000 / COVERAGE_SAMPLE_M));
-      edgeKms.push(edgeKm);
-      edgeCounts.push(n);
-      totalSamples += n;
-      totalKm += edgeKm;
+    if (Array.isArray(seg) && seg.length >= 2) {
+      totalEdges += seg.length - 1;
     }
   }
+  pathEdgeOffsets[numPaths] = totalEdges;
+
+  const edgeKms = new Float64Array(totalEdges);
+  const edgeSampleOffsets = new Int32Array(totalEdges + 1);
+  const pathOffsets = new Int32Array(numPaths + 1);
+  const pathTotalKms = new Float64Array(numPaths);
+  const pathBboxes = new Float64Array(numPaths * 4);
+  const pathCoords = new Array(numPaths);
+  let totalSamples = 0;
+  let edgeIdx = 0;
+
+  for (let sIdx = 0; sIdx < numPaths; sIdx++) {
+    pathOffsets[sIdx] = totalSamples;
+    const seg = ridgeSegments[sIdx];
+    const bOff = sIdx * 4;
+    if (!Array.isArray(seg) || seg.length < 2) {
+      pathCoords[sIdx] = [];
+      pathBboxes[bOff] = NaN;
+      pathBboxes[bOff + 1] = NaN;
+      pathBboxes[bOff + 2] = NaN;
+      pathBboxes[bOff + 3] = NaN;
+      continue;
+    }
+
+    const isTuple = Array.isArray(seg[0]);
+    const coords = isTuple ? seg : new Array(seg.length);
+    const raw0 = seg[0];
+    let aLat = isTuple ? raw0[0] : raw0.lat;
+    let aLon = isTuple ? raw0[1] : raw0.lon;
+    if (!isTuple) coords[0] = [aLat, aLon];
+    let minLat = aLat;
+    let maxLat = aLat;
+    let minLon = aLon;
+    let maxLon = aLon;
+
+    for (let i = 1; i < seg.length; i++) {
+      const rawB = seg[i];
+      const bLat = Array.isArray(rawB) ? rawB[0] : rawB.lat;
+      const bLon = Array.isArray(rawB) ? rawB[1] : rawB.lon;
+      if (!isTuple) coords[i] = [bLat, bLon];
+      if (bLat < minLat) minLat = bLat;
+      if (bLat > maxLat) maxLat = bLat;
+      if (bLon < minLon) minLon = bLon;
+      if (bLon > maxLon) maxLon = bLon;
+
+      const edgeKm = haversineScalars(aLat, aLon, bLat, bLon);
+      const n = Math.max(1, Math.ceil(edgeKm * 1000 / COVERAGE_SAMPLE_M));
+      edgeKms[edgeIdx] = edgeKm;
+      edgeSampleOffsets[edgeIdx] = totalSamples;
+      edgeIdx++;
+      totalSamples += n;
+      aLat = bLat;
+      aLon = bLon;
+    }
+
+    pathCoords[sIdx] = coords;
+    pathBboxes[bOff] = minLat;
+    pathBboxes[bOff + 1] = maxLat;
+    pathBboxes[bOff + 2] = minLon;
+    pathBboxes[bOff + 3] = maxLon;
+  }
+  pathOffsets[numPaths] = totalSamples;
+  edgeSampleOffsets[totalEdges] = totalSamples;
 
   const lats = new Float64Array(totalSamples);
   const lons = new Float64Array(totalSamples);
   const bLats = new Int32Array(totalSamples);
   const bLons = new Int32Array(totalSamples);
-  const lonMs = new Float64Array(totalSamples);
-  const pieceKms = new Float64Array(totalSamples);
+  const lonMs = new Float32Array(totalSamples);
+  const pieceKms = new Float32Array(totalSamples);
 
   let idx = 0;
-  let edgeIdx = 0;
-  for (let sIdx = 0; sIdx < ridgeSegments.length; sIdx++) {
-    const seg = ridgeSegments[sIdx];
-    for (let i = 1; i < seg.length; i++) {
-      const rawA = seg[i - 1];
-      const rawB = seg[i];
-      const aLat = Array.isArray(rawA) ? rawA[0] : rawA.lat;
-      const aLon = Array.isArray(rawA) ? rawA[1] : rawA.lon;
-      const bLatVal = Array.isArray(rawB) ? rawB[0] : rawB.lat;
-      const bLonVal = Array.isArray(rawB) ? rawB[1] : rawB.lon;
-      const edgeKm = edgeKms[edgeIdx];
-      const n = edgeCounts[edgeIdx];
-      edgeIdx++;
-      const pieceKm = edgeKm / n;
-      const dLat = bLatVal - aLat;
-      const dLon = bLonVal - aLon;
+  let totalKm = 0;
+  for (let sIdx = 0; sIdx < numPaths; sIdx++) {
+    const coords = pathCoords[sIdx];
+    if (coords.length < 2) continue;
+    const eBase = pathEdgeOffsets[sIdx];
+    let pKm = 0;
+    for (let i = 1; i < coords.length; i++) {
+      const a = coords[i - 1];
+      const b = coords[i];
+      const aLat = a[0];
+      const aLon = a[1];
+      const dLat = b[0] - aLat;
+      const dLon = b[1] - aLon;
+      const ge = eBase + (i - 1);
+      const n = edgeSampleOffsets[ge + 1] - edgeSampleOffsets[ge];
+      const pieceKm = Math.fround(edgeKms[ge] / n);
+      pKm += pieceKm * n;
       for (let s = 0; s < n; s++) {
         const t = (s + 0.5) / n;
         const lat = aLat + dLat * t;
@@ -984,14 +1122,21 @@ export function buildRidgeCoverageSamples(ridgeSegments) {
         lons[idx] = lon;
         bLats[idx] = Math.round(lat / BUCKET);
         bLons[idx] = Math.round(lon / BUCKET);
-        lonMs[idx] = 111320 * Math.cos(lat * Math.PI / 180);
+        lonMs[idx] = 111320 * Math.cos(lat * DEG_TO_RAD);
         pieceKms[idx] = pieceKm;
         idx++;
       }
     }
+    pathTotalKms[sIdx] = pKm;
+    totalKm += pKm;
   }
 
-  const samples = { lats, lons, bLats, bLons, lonMs, pieceKms, count: totalSamples, totalKm };
+  const samples = {
+    lats, lons, bLats, bLons, lonMs, pieceKms,
+    pathOffsets, pathEdgeOffsets, edgeSampleOffsets,
+    pathTotalKms, pathBboxes, pathCoords,
+    count: totalSamples, totalKm,
+  };
   coverageSamplesCache.set(ridgeSegments, samples);
   return samples;
 }
@@ -1024,9 +1169,14 @@ function buildHikeCoverageGrid(hikes, hikePointsFn) {
 
 function isNearHikeGrid(grid, rpLat, rpLon, bLat, bLon, lonM, maxD2) {
   const latM = 111320;
-  for (let dlat = -2; dlat <= 2; dlat++) {
+  // Since RIDGE_BUCKET * 111320 = 55.66 m > COVERAGE_M (30 m), Math.round bucket offset
+  // for any point within 30 m is strictly within ±1 in latitude, and ±1 in longitude
+  // whenever RIDGE_BUCKET * lonM > COVERAGE_M (everywhere below ~57.4°N).
+  const rLat = 1;
+  const rLon = (RIDGE_BUCKET * lonM > COVERAGE_M) ? 1 : 2;
+  for (let dlat = -rLat; dlat <= rLat; dlat++) {
     const latPart = ((bLat + dlat) & 0xFFFF) << 16;
-    for (let dlon = -2; dlon <= 2; dlon++) {
+    for (let dlon = -rLon; dlon <= rLon; dlon++) {
       const pts = grid.get(latPart | ((bLon + dlon) & 0xFFFF));
       if (!pts) continue;
       for (let k = 0; k < pts.length; k++) {
@@ -1040,6 +1190,396 @@ function isNearHikeGrid(grid, rpLat, rpLon, bLat, bLon, lonM, maxD2) {
     }
   }
   return false;
+}
+
+function extendBbox(bbox, lat, lon) {
+  if (!bbox) return { minLat: lat, maxLat: lat, minLon: lon, maxLon: lon };
+  if (lat < bbox.minLat) bbox.minLat = lat;
+  if (lat > bbox.maxLat) bbox.maxLat = lat;
+  if (lon < bbox.minLon) bbox.minLon = lon;
+  if (lon > bbox.maxLon) bbox.maxLon = lon;
+  return bbox;
+}
+
+function findLocalEdgeForSample(edgeSampleOffsets, eBase, edgeCount, sampleIdx) {
+  let lo = 0;
+  let hi = edgeCount - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (edgeSampleOffsets[eBase + mid] <= sampleIdx) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo;
+}
+
+function buildRunCoordsFromEdges(coords, edgeSampleOffsets, eBase, edgeCount, loSample, hiSample) {
+  const viStart = findLocalEdgeForSample(edgeSampleOffsets, eBase, edgeCount, loSample);
+  const viEnd = findLocalEdgeForSample(edgeSampleOffsets, eBase, edgeCount, hiSample);
+
+  const s0 = edgeSampleOffsets[eBase + viStart];
+  const nStart = edgeSampleOffsets[eBase + viStart + 1] - s0;
+  const kStart = loSample - s0;
+
+  const e0 = edgeSampleOffsets[eBase + viEnd];
+  const nEnd = edgeSampleOffsets[eBase + viEnd + 1] - e0;
+  const kEnd = hiSample - e0;
+
+  const out = [];
+  if (kStart === 0) {
+    out.push(coords[viStart]);
+  } else {
+    const t = kStart / nStart;
+    const a = coords[viStart];
+    const b = coords[viStart + 1];
+    out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+  }
+
+  for (let v = viStart + 1; v <= viEnd; v++) {
+    out.push(coords[v]);
+  }
+
+  if (kEnd + 1 === nEnd) {
+    out.push(coords[viEnd + 1]);
+  } else {
+    const t = (kEnd + 1) / nEnd;
+    const a = coords[viEnd];
+    const b = coords[viEnd + 1];
+    out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+  }
+
+  return out;
+}
+
+function makeUncoveredRunObject(coords, lengthKm, precomputedBbox = null) {
+  let bbox = precomputedBbox;
+  if (!bbox) {
+    for (let i = 0; i < coords.length; i++) {
+      bbox = extendBbox(bbox, coords[i][0], coords[i][1]);
+    }
+  }
+  const lastIdx = coords.length - 1;
+  return {
+    coords,
+    lengthKm,
+    bbox,
+    start: { lat: coords[0][0], lon: coords[0][1] },
+    end: { lat: coords[lastIdx][0], lon: coords[lastIdx][1] },
+  };
+}
+
+function extractPathRuns(samples, pIdx, startOff, endOff, coveredMask, pCovCount, minGapKm) {
+  const sampleCount = endOff - startOff;
+  if (sampleCount <= 0) return { coveredRuns: [], uncoveredRuns: [] };
+
+  const { lats, lons, pieceKms, pathCoords, pathBboxes, pathEdgeOffsets, edgeSampleOffsets, pathTotalKms } = samples;
+  const origCoords = pathCoords ? pathCoords[pIdx] : null;
+  const hasGeom = !!(origCoords && origCoords.length >= 2 && pathEdgeOffsets && edgeSampleOffsets);
+
+  const getPathBbox = () => {
+    if (!pathBboxes) return null;
+    const bOff = pIdx * 4;
+    if (!Number.isFinite(pathBboxes[bOff])) return null;
+    return {
+      minLat: pathBboxes[bOff],
+      maxLat: pathBboxes[bOff + 1],
+      minLon: pathBboxes[bOff + 2],
+      maxLon: pathBboxes[bOff + 3],
+    };
+  };
+
+  // O(1) fast-path for 100%-uncovered or 100%-covered paths: emit original RDP vertices directly
+  if (hasGeom && pCovCount === 0) {
+    return {
+      coveredRuns: [],
+      uncoveredRuns: [makeUncoveredRunObject(origCoords, pathTotalKms[pIdx], getPathBbox())],
+    };
+  }
+  if (hasGeom && pCovCount === sampleCount) {
+    return {
+      coveredRuns: [origCoords],
+      uncoveredRuns: [],
+    };
+  }
+
+  // Build raw alternating runs of covered/uncovered samples
+  const rawRuns = [];
+  for (let i = startOff; i < endOff; i++) {
+    const cov = coveredMask ? coveredMask[i] === 1 : false;
+    const last = rawRuns[rawRuns.length - 1];
+    if (last && last.covered === cov) {
+      last.end = i;
+      last.lengthKm += pieceKms[i];
+    } else {
+      rawRuns.push({ covered: cov, start: i, end: i, lengthKm: pieceKms[i] });
+    }
+  }
+
+  // Smooth out tiny uncovered GPS-jitter slivers (< minGapKm) adjacent to covered runs
+  // (including leading/trailing trailhead slivers), leaving 100%-uncovered short paths untouched.
+  if (rawRuns.length >= 2 && minGapKm > 0) {
+    for (let r = 0; r < rawRuns.length; r++) {
+      if (!rawRuns[r].covered && rawRuns[r].lengthKm < minGapKm) {
+        const prevCov = r > 0 && rawRuns[r - 1].covered;
+        const nextCov = r < rawRuns.length - 1 && rawRuns[r + 1].covered;
+        if (prevCov || nextCov) {
+          rawRuns[r].covered = true;
+        }
+      }
+    }
+  }
+
+  // Coalesce adjacent runs of the same state
+  const runs = [];
+  for (let rIdx = 0; rIdx < rawRuns.length; rIdx++) {
+    const r = rawRuns[rIdx];
+    const last = runs[runs.length - 1];
+    if (last && last.covered === r.covered) {
+      last.end = r.end;
+      last.lengthKm += r.lengthKm;
+    } else {
+      runs.push({ covered: r.covered, start: r.start, end: r.end, lengthKm: r.lengthKm });
+    }
+  }
+
+  // Post-smoothing fast-path: if smoothing collapsed the entire path into a single run,
+  // emit original RDP vertices directly with zero interpolation.
+  if (hasGeom && runs.length === 1) {
+    if (runs[0].covered) {
+      return { coveredRuns: [origCoords], uncoveredRuns: [] };
+    }
+    return {
+      coveredRuns: [],
+      uncoveredRuns: [makeUncoveredRunObject(origCoords, runs[0].lengthKm, getPathBbox())],
+    };
+  }
+
+  const coveredRuns = [];
+  const uncoveredRuns = [];
+
+  if (hasGeom) {
+    const eBase = pathEdgeOffsets[pIdx];
+    const edgeCount = pathEdgeOffsets[pIdx + 1] - eBase;
+    for (let rIdx = 0; rIdx < runs.length; rIdx++) {
+      const r = runs[rIdx];
+      const coords = buildRunCoordsFromEdges(origCoords, edgeSampleOffsets, eBase, edgeCount, r.start, r.end);
+      if (r.covered) {
+        coveredRuns.push(coords);
+      } else {
+        uncoveredRuns.push(makeUncoveredRunObject(coords, r.lengthKm));
+      }
+    }
+    return { coveredRuns, uncoveredRuns };
+  }
+
+  // Legacy fallback if caller supplied a synthetic coverageSamples without edge metadata
+  for (let rIdx = 0; rIdx < runs.length; rIdx++) {
+    const r = runs[rIdx];
+    const lo = r.start;
+    const hi = Math.min(endOff - 1, r.end + (rIdx < runs.length - 1 ? 1 : 0));
+    if (hi <= lo && sampleCount > 1) continue;
+    const coords = [];
+    for (let i = lo; i <= hi; i++) {
+      coords.push([lats[i], lons[i]]);
+    }
+    if (coords.length < 2) continue;
+    if (r.covered) {
+      coveredRuns.push(coords);
+    } else {
+      uncoveredRuns.push(makeUncoveredRunObject(coords, r.lengthKm));
+    }
+  }
+
+  return { coveredRuns, uncoveredRuns };
+}
+
+export function computeRidgeCoverageDetail(
+  hikes,
+  ridgeSegments = lastRidgeSegments,
+  sections = [],
+  coverageSamples = null,
+  hikePointsFn = null,
+  { minGapKm = MIN_UNCOVERED_GAP_KM } = {},
+) {
+  let samples = coverageSamples;
+  if (!samples || typeof samples.count !== 'number' || !samples.pathOffsets) {
+    if (ridgeSegments && typeof ridgeSegments.count === 'number' && ridgeSegments.pathOffsets) {
+      samples = ridgeSegments;
+    } else if (Array.isArray(ridgeSegments)) {
+      samples = coverageSamplesCache.get(ridgeSegments) || buildRidgeCoverageSamples(ridgeSegments);
+    }
+  }
+  if (!samples || !samples.count) {
+    return { coveredKm: 0, totalKm: 0, sections: [], coveredRuns: [], uncoveredRuns: [] };
+  }
+
+  const {
+    lats, lons, bLats, bLons, lonMs, pieceKms,
+    pathOffsets, pathTotalKms, pathBboxes, pathCoords,
+    count, totalKm,
+  } = samples;
+  const numPaths = pathTotalKms.length;
+  const pathCoveredKms = new Float64Array(numPaths);
+  const pathCoveredCounts = new Int32Array(numPaths);
+  let coveredMask = null;
+  let coveredKm = 0;
+
+  if (Array.isArray(hikes) && hikes.length) {
+    const grid = buildHikeCoverageGrid(hikes, hikePointsFn);
+    if (grid.size > 0) {
+      coveredMask = new Uint8Array(count);
+      const maxD2 = COVERAGE_M * COVERAGE_M;
+      for (let pIdx = 0; pIdx < numPaths; pIdx++) {
+        const startOff = pathOffsets[pIdx];
+        const endOff = pathOffsets[pIdx + 1];
+        let pCov = 0;
+        let pCovCount = 0;
+        for (let i = startOff; i < endOff; i++) {
+          if (isNearHikeGrid(grid, lats[i], lons[i], bLats[i], bLons[i], lonMs[i], maxD2)) {
+            coveredMask[i] = 1;
+            const pk = pieceKms[i];
+            pCov += pk;
+            coveredKm += pk;
+            pCovCount++;
+          }
+        }
+        pathCoveredKms[pIdx] = pCov;
+        pathCoveredCounts[pIdx] = pCovCount;
+      }
+    }
+  }
+
+  const pathRuns = new Array(numPaths);
+  for (let pIdx = 0; pIdx < numPaths; pIdx++) {
+    pathRuns[pIdx] = extractPathRuns(
+      samples,
+      pIdx,
+      pathOffsets[pIdx],
+      pathOffsets[pIdx + 1],
+      coveredMask,
+      pathCoveredCounts[pIdx],
+      minGapKm,
+    );
+  }
+
+  const effectiveSections = Array.isArray(sections) && sections.length
+    ? sections
+    : makeFallbackSections(numPaths);
+
+  const allCoveredRuns = [];
+  const allUncoveredRuns = [];
+  const sectionStats = [];
+
+  for (let sIdx = 0; sIdx < effectiveSections.length; sIdx++) {
+    const sec = effectiveSections[sIdx];
+    const pIndices = Array.isArray(sec.pathIndices) ? sec.pathIndices : [];
+    let secTotalKm = 0;
+    let secCoveredKm = 0;
+    let bbox = null;
+    let uncoveredBbox = null;
+    const secCoveredRuns = [];
+    const secUncoveredRuns = [];
+    let longestUncovered = null;
+
+    for (let k = 0; k < pIndices.length; k++) {
+      const pIdx = pIndices[k];
+      if (pIdx < 0 || pIdx >= numPaths) continue;
+      secTotalKm += pathTotalKms[pIdx];
+      secCoveredKm += pathCoveredKms[pIdx];
+
+      if (pathBboxes) {
+        const bOff = pIdx * 4;
+        const pMinLat = pathBboxes[bOff];
+        if (Number.isFinite(pMinLat)) {
+          bbox = extendBbox(bbox, pMinLat, pathBboxes[bOff + 2]);
+          bbox = extendBbox(bbox, pathBboxes[bOff + 1], pathBboxes[bOff + 3]);
+        }
+      } else {
+        const startOff = pathOffsets[pIdx];
+        const endOff = pathOffsets[pIdx + 1];
+        for (let i = startOff; i < endOff; i++) {
+          bbox = extendBbox(bbox, lats[i], lons[i]);
+        }
+      }
+
+      const pr = pathRuns[pIdx];
+      for (let c = 0; c < pr.coveredRuns.length; c++) {
+        const coords = pr.coveredRuns[c];
+        secCoveredRuns.push(coords);
+        allCoveredRuns.push({ sectionId: sec.id, coords });
+      }
+      for (let u = 0; u < pr.uncoveredRuns.length; u++) {
+        const ur = pr.uncoveredRuns[u];
+        secUncoveredRuns.push(ur);
+        allUncoveredRuns.push({ sectionId: sec.id, ...ur });
+        uncoveredBbox = extendBbox(uncoveredBbox, ur.bbox.minLat, ur.bbox.minLon);
+        uncoveredBbox = extendBbox(uncoveredBbox, ur.bbox.maxLat, ur.bbox.maxLon);
+        if (!longestUncovered || ur.lengthKm > longestUncovered.lengthKm) {
+          longestUncovered = ur;
+        }
+      }
+    }
+
+    const uncoveredKm = Math.max(0, secTotalKm - secCoveredKm);
+    const pct = secTotalKm > 0 ? Math.min(100, (secCoveredKm / secTotalKm) * 100) : 0;
+    const isDone = pct >= SECTION_DONE_PCT || secUncoveredRuns.length === 0;
+    const focusBbox = (!isDone && uncoveredBbox) ? uncoveredBbox : bbox;
+    const center = focusBbox
+      ? { lat: (focusBbox.minLat + focusBbox.maxLat) / 2, lon: (focusBbox.minLon + focusBbox.maxLon) / 2 }
+      : null;
+
+    let endpoints = null;
+    if (!isDone && longestUncovered) {
+      endpoints = { start: longestUncovered.start, end: longestUncovered.end };
+    } else {
+      for (let k = 0; k < pIndices.length; k++) {
+        const pIdx = pIndices[k];
+        if (pIdx < 0 || pIdx >= numPaths) continue;
+        const pts = pathCoords ? pathCoords[pIdx] : null;
+        if (pts && pts.length >= 2) {
+          endpoints = {
+            start: { lat: pts[0][0], lon: pts[0][1] },
+            end: { lat: pts[pts.length - 1][0], lon: pts[pts.length - 1][1] },
+          };
+          break;
+        }
+        const s0 = pathOffsets[pIdx];
+        const e0 = pathOffsets[pIdx + 1] - 1;
+        if (e0 >= s0) {
+          endpoints = {
+            start: { lat: lats[s0], lon: lons[s0] },
+            end: { lat: lats[e0], lon: lons[e0] },
+          };
+          break;
+        }
+      }
+    }
+
+    sectionStats.push({
+      ...sec,
+      totalKm: secTotalKm,
+      coveredKm: secCoveredKm,
+      uncoveredKm,
+      pct,
+      bbox,
+      uncoveredBbox: focusBbox,
+      center,
+      endpoints,
+      coveredRuns: secCoveredRuns,
+      uncoveredRuns: secUncoveredRuns,
+      alltrailsExploreUrl: formatAllTrailsExploreUrl(focusBbox),
+    });
+  }
+
+  return {
+    coveredKm,
+    totalKm,
+    sections: sectionStats,
+    coveredRuns: allCoveredRuns,
+    uncoveredRuns: allUncoveredRuns,
+  };
 }
 
 export function recomputeCoverageKm(hikes, ridgeSegments = lastRidgeSegments, coverageSamples = null, hikePointsFn = null) {
