@@ -1686,7 +1686,7 @@
 // page so you can see which build is live on each device without opening
 // DevTools (useful on mobile PWAs, where the service worker cache can lag
 // behind a deploy and leave the old HTML in place for a refresh or two).
-const APP_VERSION = 'marginalia-v51';
+const APP_VERSION = 'marginalia-v52';
 const $ = id => document.getElementById(id);
 
 const OPS_LS_KEY = 'marginalia_ops';
@@ -3902,19 +3902,23 @@ window.disconnectGitHub = () => {
   globalThis.showToast?.('GitHub disconnected');
 };
 
-// Unregister the SW and clear every cache, then reload. localStorage is
-// untouched, so books/quotes/sync settings survive. For when a mobile PWA
-// refuses to pick up a deploy and version-line shows a stale SW.
+// Unregister Marginalia's SW and clear its shell caches, then reload.
+// localStorage, marginalia-vendor-v1, and sibling apps' caches are untouched.
+// For when a mobile PWA refuses to pick up a deploy and version-line shows a stale SW.
 window.forceUpdate = async () => {
   if (!confirm('Force update? The app will reload and re-download assets. Your data is kept.')) return;
   try {
     if ('serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map(r => r.unregister()));
+      await Promise.all(
+        regs
+          .filter(r => r.scope && (r.scope.includes('/marginalia') || r.scope.startsWith(location.origin + location.pathname.replace(/[^/]*$/, ''))))
+          .map(r => r.unregister())
+      );
     }
     if ('caches' in window) {
       const keys = await caches.keys();
-      await Promise.all(keys.map(k => caches.delete(k)));
+      await Promise.all(keys.filter(k => k.startsWith('marginalia-v')).map(k => caches.delete(k)));
     }
   } catch (e) {
     state.addSyncLog(`⚠ Force update error: ${e.message}`);
