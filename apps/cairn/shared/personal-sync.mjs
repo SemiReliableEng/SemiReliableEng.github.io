@@ -1,12 +1,36 @@
 // Shared op-log sync module.
-// See shared/CLAUDE.md for API and invariants.
+// See shared/AGENTS.md for API and invariants.
 
 const APP_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const DEVICE_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const USERNAME_RE = /^[a-zA-Z0-9-]+$/;
 const REPO_RE = /^[a-zA-Z0-9._-]+$/;
+const PATH_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+const OP_FILE_RE = /^[A-Za-z0-9_-]+\.json$/;
+
+const MAX_PAYLOAD_BYTES = 20 * 1024 * 1024; // 20 MB decoded payload cap
+const MAX_OPS_PER_FILE = 50_000;
+const FORBIDDEN_ENTITY_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const BLOB_REF_RE = /^[a-zA-Z0-9._-]+$/;
 const BLOB_REF_MAX_LEN = 128;
+
+let _pushChain = Promise.resolve();
+
+function isValidOp(op) {
+  if (!op || typeof op !== 'object' || Array.isArray(op)) return false;
+  if (typeof op.opId !== 'string' || op.opId.trim() === '') return false;
+  if (Object.hasOwn(op, 'entityId') && op.entityId !== undefined && op.entityId !== null) {
+    if (
+      typeof op.entityId !== 'string' ||
+      op.entityId === '' ||
+      FORBIDDEN_ENTITY_IDS.has(op.entityId)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function assertValidBlobRef(ref) {
   if (
@@ -42,7 +66,7 @@ export function buildPath(appName, rel) {
   }
   const parts = rel.split('/');
   for (const p of parts) {
-    if (p === '' || p === '.' || p === '..') {
+    if (p === '' || p === '.' || p === '..' || !PATH_SEGMENT_RE.test(p)) {
       throw new Error(`invalid path segment in ${JSON.stringify(rel)}`);
     }
   }
@@ -203,9 +227,9 @@ class Sync {
   }
 
   // Git blob API fallback for files > 1MB (Contents API returns empty content
-  // with encoding:"none" for those). The sha is only ever derived from a
-  // listing response already scoped under apps/{appName}/, so the blob fetch
-  // can't escape the app subtree.
+  // with encoding:"none" for those). The sha is read from the per-file
+  // Contents API response already scoped under apps/{appName}/ and validated
+  // against /^[a-f0-9]{40}$/.
   _blobUrl(settings, sha) {
     if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) {
       throw new Error(`invalid blob sha: ${JSON.stringify(sha)}`);
@@ -240,6 +264,12 @@ class Sync {
       expectedRelPath.includes('//')
     ) {
       throw new Error(`URL outside app scope: ${url}`);
+    }
+    const relSegments = expectedRelPath.slice(appPrefix.length).split('/');
+    for (const seg of relSegments) {
+      if (seg === '' || seg === '.' || seg === '..' || !PATH_SEGMENT_RE.test(seg)) {
+        throw new Error(`URL outside app scope: ${url}`);
+      }
     }
     if (
       parsed.origin !== 'https://api.github.com' ||
@@ -293,6 +323,71 @@ class Sync {
     };
   }
 
+  _fetchGet(url, token) {
+    return this.fetch(url, {
+      method: 'GET',
+      headers: this._headers(token),
+      cache: 'no-store',
+      redirect: 'error',
+    });
+  }
+
+  _utf8ByteLength(str) {
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.byteLength(str, 'utf-8');
+    }
+    return new TextEncoder().encode(str).length;
+  }
+
+  _decodeAndParseOps(b64, label) {
+    const cleaned = String(b64).replace(/\s/g, '');
+    const estBytes = Math.floor((cleaned.length * 3) / 4);
+    if (estBytes > MAX_PAYLOAD_BYTES) {
+      this._log(`⚠ Skipping oversized ops payload (${label}): ~${estBytes} bytes exceeds ${MAX_PAYLOAD_BYTES} limit`);
+      return null;
+    }
+    let decoded;
+    try {
+      decoded = decodeBase64Utf8(cleaned);
+    } catch (err) {
+      this._log(`⚠ Skipping unreadable base64 payload (${label}): ${err.message}`);
+      return null;
+    }
+    const actualBytes = this._utf8ByteLength(decoded);
+    if (actualBytes > MAX_PAYLOAD_BYTES) {
+      this._log(`⚠ Skipping oversized ops payload (${label}): ${actualBytes} bytes exceeds ${MAX_PAYLOAD_BYTES} limit`);
+      return null;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(decoded);
+    } catch (err) {
+      this._log(`⚠ Skipping malformed JSON payload (${label}): ${err.message}`);
+      return null;
+    }
+    if (!Array.isArray(parsed)) {
+      this._log(`⚠ Skipping non-array ops payload (${label})`);
+      return null;
+    }
+    if (parsed.length > MAX_OPS_PER_FILE) {
+      this._log(`⚠ Skipping ops payload (${label}): ${parsed.length} ops exceeds ${MAX_OPS_PER_FILE} limit`);
+      return null;
+    }
+    const valid = [];
+    let dropped = 0;
+    for (const op of parsed) {
+      if (isValidOp(op)) {
+        valid.push(op);
+      } else {
+        dropped++;
+      }
+    }
+    if (dropped > 0) {
+      this._log(`⚠ Ignored ${dropped} malformed op(s) in ${label}`);
+    }
+    return valid;
+  }
+
   _timestamp() {
     return new Date().toISOString().substring(0, 16).replace('T', ' ');
   }
@@ -312,7 +407,18 @@ class Sync {
     }, this.debounceMs);
   }
 
-  async pushNow(opts = {}) {
+  pushNow(opts = {}) {
+    if (this._debounceTimer) {
+      clearTimeout(this._debounceTimer);
+      this._debounceTimer = null;
+    }
+    const run = () => this._pushNowImpl(opts);
+    const next = _pushChain.then(run, run);
+    _pushChain = next.then(() => {}, () => {});
+    return next;
+  }
+
+  async _pushNowImpl(opts = {}) {
     if (this._debounceTimer) {
       clearTimeout(this._debounceTimer);
       this._debounceTimer = null;
@@ -334,10 +440,9 @@ class Sync {
 
     this._status('syncing', '⟳ syncing');
     const message = opts.message || this._defaultMessage();
-    const content = encodeBase64Utf8(JSON.stringify(deviceOps));
 
     try {
-      const newSha = await this._putWithRetry(settings, content, message);
+      const newSha = await this._putWithRetry(settings, deviceOps, message);
       if (newSha) {
         this.storage.setItem(this._shaKey, newSha);
       }
@@ -353,14 +458,62 @@ class Sync {
     }
   }
 
-  async _refetchShaAndPut(url, settings, content, message) {
-    const getRes = await this.fetch(url, { method: 'GET', headers: this._headers(settings.token) });
+  async _refetchShaAndPut(url, settings, localOps, message) {
+    const getRes = await this._fetchGet(url, settings.token);
     let freshSha = null;
+    let opsToPush = localOps;
     if (getRes.ok) {
       const getData = await getRes.json();
       freshSha = getData?.sha || null;
       if (freshSha) this.storage.setItem(this._shaKey, freshSha);
+
+      let b64 = getData?.content;
+      if (
+        !b64 &&
+        getData?.encoding === 'none' &&
+        typeof getData?.sha === 'string' &&
+        /^[a-f0-9]{40}$/.test(getData.sha) &&
+        !(typeof getData?.size === 'number' && getData.size > MAX_PAYLOAD_BYTES)
+      ) {
+        try {
+          const blobUrl = this._blobUrl(settings, getData.sha);
+          const blobRes = await this._fetchGet(blobUrl, settings.token);
+          if (blobRes.ok) {
+            const blobData = await blobRes.json();
+            if (blobData?.encoding === 'base64') b64 = blobData.content;
+          }
+        } catch {
+          // Proceed with localOps if blob fetch fails on conflict merge
+        }
+      }
+
+      if (b64) {
+        const remoteOps = this._decodeAndParseOps(b64, `ops/${this.deviceId}.json`);
+        if (remoteOps !== null) {
+          const seen = new Set();
+          const merged = [];
+          for (const op of localOps) {
+            if (isValidOp(op) && !seen.has(op.opId)) {
+              seen.add(op.opId);
+              merged.push(op);
+            }
+          }
+          let mergedRemote = 0;
+          for (const op of remoteOps) {
+            if (!seen.has(op.opId)) {
+              seen.add(op.opId);
+              merged.push(op);
+              mergedRemote++;
+            }
+          }
+          opsToPush = merged;
+          if (mergedRemote > 0) {
+            this._log(`↳ Merged ${mergedRemote} remote op(s) on push conflict`);
+          }
+        }
+      }
     }
+    const content = encodeBase64Utf8(JSON.stringify(opsToPush));
     const retryRes = await this._put(url, settings.token, {
       message,
       content,
@@ -373,9 +526,10 @@ class Sync {
     throw new Error(`push retry failed: ${retryRes.status}`);
   }
 
-  async _putWithRetry(settings, content, message) {
+  async _putWithRetry(settings, deviceOps, message) {
     const url = this._contentsUrl(settings, `ops/${this.deviceId}.json`);
     const storedSha = this.storage.getItem(this._shaKey);
+    const content = encodeBase64Utf8(JSON.stringify(deviceOps));
 
     const res = await this._put(url, settings.token, {
       message,
@@ -390,7 +544,7 @@ class Sync {
 
     if (res.status === 409) {
       this._log('⚠ SHA conflict on push, re-fetching…');
-      return this._refetchShaAndPut(url, settings, content, message);
+      return this._refetchShaAndPut(url, settings, deviceOps, message);
     }
 
     if (res.status === 422) {
@@ -403,12 +557,12 @@ class Sync {
         }
         if (retryRes.status === 422 || retryRes.status === 409) {
           this._log('⚠ File exists remotely, re-fetching sha…');
-          return this._refetchShaAndPut(url, settings, content, message);
+          return this._refetchShaAndPut(url, settings, deviceOps, message);
         }
         throw new Error(`push fallback failed: ${retryRes.status}`);
       }
       this._log('⚠ 422 on push without sha, re-fetching sha…');
-      return this._refetchShaAndPut(url, settings, content, message);
+      return this._refetchShaAndPut(url, settings, deviceOps, message);
     }
 
     const errData = await res.json().catch(() => ({}));
@@ -419,6 +573,7 @@ class Sync {
     return this.fetch(url, {
       method: 'PUT',
       headers: this._headers(token),
+      redirect: 'error',
       body: JSON.stringify(body),
     });
   }
@@ -436,7 +591,7 @@ class Sync {
     this._status('syncing', '⟳ pulling');
     try {
       const dirUrl = this._contentsUrl(settings, 'ops');
-      const dirRes = await this.fetch(dirUrl, { method: 'GET', headers: this._headers(settings.token) });
+      const dirRes = await this._fetchGet(dirUrl, settings.token);
       if (!dirRes.ok) {
         if (dirRes.status === 404) {
           // First boot against a fresh app subtree: no ops/ dir yet. Not an
@@ -452,15 +607,16 @@ class Sync {
       }
 
       const listing = await dirRes.json();
-      const opFiles = (Array.isArray(listing) ? listing : [])
-        .filter((f) =>
-          f &&
-          f.type === 'file' &&
-          typeof f.name === 'string' &&
-          f.name.endsWith('.json') &&
-          !f.name.includes('/') &&
-          !f.name.includes('..')
-        );
+      const rawListing = Array.isArray(listing) ? listing : [];
+      const opFiles = [];
+      for (const f of rawListing) {
+        if (!f || f.type !== 'file' || typeof f.name !== 'string') continue;
+        if (!OP_FILE_RE.test(f.name)) {
+          this._log(`⚠ Skipping non-matching ops entry: ${f.name}`);
+          continue;
+        }
+        opFiles.push(f);
+      }
 
       const ourFile = opFiles.find((f) => f.name === `${this.deviceId}.json`);
       if (ourFile) {
@@ -475,34 +631,47 @@ class Sync {
           return cached.ops;
         }
 
-        const fileUrl = this._contentsUrl(settings, `ops/${f.name}`);
         try {
-          const fileRes = await this.fetch(fileUrl, {
-            method: 'GET', headers: this._headers(settings.token),
-          });
+          let fileUrl;
+          try {
+            fileUrl = this._contentsUrl(settings, `ops/${f.name}`);
+          } catch (urlErr) {
+            this._log(`⚠ Skipping unsafe ops filename ${f.name}: ${urlErr.message}`);
+            return cached ? cached.ops : [];
+          }
+
+          const fileRes = await this._fetchGet(fileUrl, settings.token);
           if (!fileRes.ok) {
             throw new Error(`pull file ${f.name} failed: ${fileRes.status}`);
           }
           const fileData = await fileRes.json();
+          if (typeof fileData?.size === 'number' && fileData.size > MAX_PAYLOAD_BYTES) {
+            this._log(`⚠ Skipping oversized ops file ${f.name}: ${fileData.size} bytes exceeds ${MAX_PAYLOAD_BYTES} limit`);
+            return cached ? cached.ops : [];
+          }
           let b64 = fileData?.content;
           // Contents API returns empty content (encoding:"none") for files > 1MB.
           // Fall back to the git blob API, which handles up to 100MB.
           if (!b64 && fileData?.sha) {
             const blobUrl = this._blobUrl(settings, fileData.sha);
-            const blobRes = await this.fetch(blobUrl, {
-              method: 'GET', headers: this._headers(settings.token),
-            });
+            const blobRes = await this._fetchGet(blobUrl, settings.token);
             if (!blobRes.ok) {
               throw new Error(`pull blob ${f.name} failed: ${blobRes.status}`);
             }
             const blobData = await blobRes.json();
+            if (typeof blobData?.size === 'number' && blobData.size > MAX_PAYLOAD_BYTES) {
+              this._log(`⚠ Skipping oversized ops blob ${f.name}: ${blobData.size} bytes exceeds ${MAX_PAYLOAD_BYTES} limit`);
+              return cached ? cached.ops : [];
+            }
             if (blobData?.encoding === 'base64') b64 = blobData.content;
           }
           if (!b64) {
             throw new Error(`pull file ${f.name} returned empty content`);
           }
-          const parsed = JSON.parse(decodeBase64Utf8(b64));
-          const ops = Array.isArray(parsed) ? parsed : [];
+          const ops = this._decodeAndParseOps(b64, f.name);
+          if (ops === null) {
+            return cached ? cached.ops : [];
+          }
           this._cachedFiles.set(f.name, { sha: f.sha, ops });
           return ops;
         } catch (err) {
@@ -519,10 +688,10 @@ class Sync {
 
       let allOps = arrays.flat();
 
-      // dedupe by opId
+      // dedupe by opId and enforce basic op shape
       const seen = new Set();
       allOps = allOps.filter((op) => {
-        if (!op || typeof op.opId !== 'string') return false;
+        if (!isValidOp(op)) return false;
         if (seen.has(op.opId)) return false;
         seen.add(op.opId);
         return true;
@@ -531,7 +700,7 @@ class Sync {
       // merge local-only ops
       const localOps = this.getDeviceOps() || [];
       for (const op of localOps) {
-        if (op && typeof op.opId === 'string' && !seen.has(op.opId)) {
+        if (isValidOp(op) && !seen.has(op.opId)) {
           allOps.push(op);
           seen.add(op.opId);
         }
@@ -583,8 +752,15 @@ class Sync {
     assertValidBlobRef(ref);
     let content;
     if (typeof data === 'string') {
+      const byteLen = this._utf8ByteLength(data);
+      if (byteLen > MAX_PAYLOAD_BYTES) {
+        throw new Error(`putBlob ${ref} exceeds ${MAX_PAYLOAD_BYTES} byte limit (${byteLen} bytes)`);
+      }
       content = encodeBase64Utf8(data);
     } else if (data instanceof Uint8Array) {
+      if (data.byteLength > MAX_PAYLOAD_BYTES) {
+        throw new Error(`putBlob ${ref} exceeds ${MAX_PAYLOAD_BYTES} byte limit (${data.byteLength} bytes)`);
+      }
       content = encodeBase64Bytes(data);
     } else {
       throw new TypeError('putBlob: data must be a string or Uint8Array');
@@ -637,10 +813,7 @@ class Sync {
     }
 
     const url = this._contentsUrl(settings, `blobs/${ref}.json`);
-    const res = await this.fetch(url, {
-      method: 'GET',
-      headers: this._headers(settings.token),
-    });
+    const res = await this._fetchGet(url, settings.token);
 
     if (res.status === 404) return null;
 
@@ -650,6 +823,9 @@ class Sync {
     }
 
     const data = await res.json();
+    if (typeof data?.size === 'number' && data.size > MAX_PAYLOAD_BYTES) {
+      throw new Error(`getBlob ${ref} exceeds ${MAX_PAYLOAD_BYTES} byte limit (${data.size} bytes)`);
+    }
     let b64 = data?.content;
     const isZeroByteBase64 = b64 === '' && data?.encoding === 'base64' && data?.size === 0;
 
@@ -657,15 +833,15 @@ class Sync {
     // Fall back to the git blob API, verified via _assertSafeBlobUrl.
     if (!b64 && !isZeroByteBase64 && data?.sha) {
       const blobUrl = this._blobUrl(settings, data.sha);
-      const blobRes = await this.fetch(blobUrl, {
-        method: 'GET',
-        headers: this._headers(settings.token),
-      });
+      const blobRes = await this._fetchGet(blobUrl, settings.token);
       if (!blobRes.ok) {
         const errData = await blobRes.json().catch(() => ({}));
         throw new Error(`getBlob blob fallback failed: ${blobRes.status} ${errData?.message || ''}`.trim());
       }
       const blobData = await blobRes.json();
+      if (typeof blobData?.size === 'number' && blobData.size > MAX_PAYLOAD_BYTES) {
+        throw new Error(`getBlob ${ref} blob exceeds ${MAX_PAYLOAD_BYTES} byte limit (${blobData.size} bytes)`);
+      }
       if (blobData?.encoding === 'base64') b64 = blobData.content;
     }
 
@@ -674,6 +850,17 @@ class Sync {
       throw new Error(`getBlob ${ref} returned empty content`);
     }
 
-    return decodeBase64Utf8(b64);
+    const cleaned = String(b64).replace(/\s/g, '');
+    const pad = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
+    const estBytes = Math.floor((cleaned.length * 3) / 4) - pad;
+    if (estBytes > MAX_PAYLOAD_BYTES) {
+      throw new Error(`getBlob ${ref} exceeds ${MAX_PAYLOAD_BYTES} byte limit (~${estBytes} bytes)`);
+    }
+    const decoded = decodeBase64Utf8(cleaned);
+    const actualBytes = this._utf8ByteLength(decoded);
+    if (actualBytes > MAX_PAYLOAD_BYTES) {
+      throw new Error(`getBlob ${ref} exceeds ${MAX_PAYLOAD_BYTES} byte limit (${actualBytes} bytes)`);
+    }
+    return decoded;
   }
 }

@@ -1,5 +1,5 @@
 // Marginalia Service Worker
-const CACHE = 'marginalia-v53';
+const CACHE = 'marginalia-v54';
 const VENDOR_CACHE = 'marginalia-vendor-v1';
 
 // First-party app shell. Fetched with cache:'reload' on install (see below).
@@ -104,6 +104,15 @@ self.addEventListener('activate', e => {
   })());
 });
 
+function isVendorHost(hostname) {
+  return hostname === 'huggingface.co' || hostname.endsWith('.huggingface.co')
+    || hostname === 'hf.co' || hostname.endsWith('.hf.co')
+    || hostname === 'cdn.jsdelivr.net'
+    || hostname === 'tessdata.projectnaptha.com'
+    || hostname === 'fonts.googleapis.com'
+    || hostname === 'fonts.gstatic.com';
+}
+
 // Fetch: network-first for API calls, cache-first for assets
 self.addEventListener('fetch', e => {
   // Non-GET requests (e.g. Gemini POST) should bypass the SW entirely
@@ -121,38 +130,32 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // Cache-first for fonts and static assets. On offline fetch failure: only
-  // fall back to index.html for top-level navigations (deep-link to the
+  // Cache-first for fonts and static assets, scoped strictly to this app's
+  // dedicated cache buckets (VENDOR_CACHE vs CACHE) so lookups never read
+  // across sibling apps' caches on the shared origin. On offline fetch failure:
+  // only fall back to index.html for top-level navigations (deep-link to the
   // installed PWA still opens the app shell). For sub-resources — scripts,
-  // WASM, data, images — return a real 503 instead. The previous
-  // catch-all-falls-back-to-HTML behavior masked offline failures by serving
-  // the HTML body for any uncached request, so Tesseract's worker.min.js
-  // fetch (uncached on a device that had never run OCR online) would receive
-  // the index.html and die with a JS-parse error instead of a clean network
-  // failure that callers could surface meaningfully.
+  // WASM, data, images — return a real 503 instead.
+  const targetCache = isVendorHost(url.hostname) ? VENDOR_CACHE : CACHE;
   e.respondWith(
-    caches.match(e.request).then(cached => {
-      if (cached) return cached;
-      return fetch(e.request).then(res => {
-        // Only GETs are cacheable — Cache.put() throws on POST (e.g. the
-        // Gemini API calls), and that rejection surfaces as a noisy
-        // "uncaught (in promise)" even though the response itself is fine.
-        if (res.ok && e.request.method === 'GET') {
-          const clone = res.clone();
-          const isVendor = url.hostname.includes('huggingface.co')
-            || url.hostname.includes('jsdelivr.net')
-            || url.hostname.includes('projectnaptha.com')
-            || url.hostname.includes('fonts.gstatic.com');
-          const targetCache = isVendor ? VENDOR_CACHE : CACHE;
-          caches.open(targetCache).then(cache => cache.put(e.request, clone));
-        }
-        return res;
-      }).catch(() => {
-        if (e.request.mode === 'navigate') {
-          return caches.match('/apps/marginalia/index.html');
-        }
-        return new Response('', { status: 503, statusText: 'Offline' });
-      });
-    })
+    caches.open(targetCache).then(cache =>
+      cache.match(e.request).then(cached => {
+        if (cached) return cached;
+        return fetch(e.request).then(res => {
+          // Only cache full 200-class GET responses — Cache.put() throws on
+          // non-GETs and on 206 Partial Content responses.
+          if (res.ok && res.status !== 206 && e.request.method === 'GET') {
+            const clone = res.clone();
+            cache.put(e.request, clone).catch(() => {});
+          }
+          return res;
+        }).catch(() => {
+          if (e.request.mode === 'navigate') {
+            return caches.open(CACHE).then(c => c.match('/apps/marginalia/index.html'));
+          }
+          return new Response('', { status: 503, statusText: 'Offline' });
+        });
+      })
+    )
   );
 });

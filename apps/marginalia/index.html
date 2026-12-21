@@ -17,6 +17,8 @@
   })();
 </script>
 <meta name="theme-color" content="#372f29">
+<meta name="referrer" content="strict-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net blob:; worker-src 'self' blob: https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://api.github.com https://generativelanguage.googleapis.com https://www.googleapis.com https://openlibrary.org https://covers.openlibrary.org https://huggingface.co https://*.huggingface.co https://hf.co https://*.hf.co https://cdn.jsdelivr.net https://tessdata.projectnaptha.com blob: data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none';">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -24,7 +26,7 @@
 <link rel="manifest" href="/apps/marginalia/manifest.json">
 <link rel="icon" href="/apps/marginalia/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" integrity="sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F" crossorigin="anonymous"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;1,400&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
@@ -1429,10 +1431,10 @@
 
       <div class="settings-section">
         <div class="settings-section-title">GitHub Sync</div>
-        <form action="javascript:void(0)" onsubmit="event.preventDefault(); saveGitHubSettings();" class="settings-card">
+        <form id="gh-settings-form" class="settings-card">
           <div class="settings-hint">
-            Sync your data to a private GitHub repository. Create a repo named <strong>personal-data</strong> and a Personal Access Token with <strong>repo</strong> scope at
-            <a href="https://github.com/settings/tokens" target="_blank">github.com/settings/tokens</a>.
+            Sync your data to a private GitHub repository. Create a repo named <strong>personal-data</strong> and a <strong>fine-grained Personal Access Token</strong> scoped only to <strong>personal-data</strong> with <strong>Contents (Read and write)</strong> permission at
+            <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">github.com/settings/personal-access-tokens</a>.
           </div>
           <div class="field-group">
             <div class="field-label">GitHub Username</div>
@@ -1444,7 +1446,7 @@
           </div>
           <div class="field-group">
             <div class="field-label">Personal Access Token</div>
-            <input class="text-input" id="gh-token" type="password" placeholder="ghp_…" autocorrect="off" autocapitalize="off" spellcheck="false" autocomplete="current-password" name="password">
+            <input class="text-input" id="gh-token" type="password" placeholder="github_pat_…" autocorrect="off" autocapitalize="off" spellcheck="false" autocomplete="off" name="password">
           </div>
           <button type="submit" class="btn-primary">Save & Test Connection</button>
           <div class="settings-row" id="gh-status-row" style="display:none">
@@ -1477,11 +1479,11 @@
               <option value="gemini">Gemini AI (cloud, needs key)</option>
             </select>
           </div>
-          <form action="javascript:void(0)" onsubmit="event.preventDefault(); saveGeminiSettings();" id="gemini-key-group" style="display:none">
+          <form id="gemini-key-group" style="display:none">
             <input type="text" name="username" value="gemini-api-key" autocomplete="username" readonly tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none">
             <div class="field-group">
               <div class="field-label">Gemini API Key</div>
-              <input class="text-input" id="gemini-key" type="password" placeholder="AIza…" autocomplete="current-password" autocorrect="off" autocapitalize="off" spellcheck="false" name="password">
+              <input class="text-input" id="gemini-key" type="password" placeholder="AIza…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="password">
             </div>
             <div style="display:flex;gap:8px;margin-top:10px">
               <button type="submit" class="btn-primary" style="flex:1">Save & Test Key</button>
@@ -1663,7 +1665,7 @@
       <button class="modal-close" onclick="history.back()">×</button>
     </div>
     <div class="modal-body" style="gap:10px;">
-      <p style="font-size:14px;color:var(--muted);line-height:1.5;">Your quotes will be copied to your clipboard. Choose where to open the conversation.</p>
+      <p style="font-size:14px;color:var(--muted);line-height:1.5;">All of your saved quotes will be copied to your clipboard. Choose where to open the conversation.</p>
       <button class="btn-primary" onclick="askAI('claude')" style="display:flex;align-items:center;justify-content:center;gap:10px;">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z"/></svg>
         Open in Claude
@@ -1686,7 +1688,7 @@
 // page so you can see which build is live on each device without opening
 // DevTools (useful on mobile PWAs, where the service worker cache can lag
 // behind a deploy and leave the old HTML in place for a refresh or two).
-const APP_VERSION = 'marginalia-v53';
+const APP_VERSION = 'marginalia-v54';
 const $ = id => document.getElementById(id);
 
 const OPS_LS_KEY = 'marginalia_ops';
@@ -1697,6 +1699,238 @@ const SNAPSHOT_LS_KEY = 'marginalia_snapshot';
 // one-time SHA-migration flag all live in localStorage; their keys are
 // declared inside the module block at the bottom of this file, where they
 // are the only code that touches them.
+
+// ── Ingest validation & sanitization (MARG-01..05, L5) ──
+const ENTITY_ID_RE = /^[be]_\d{10,16}$/;
+const BOOK_ID_RE = /^b_\d{10,16}$/;
+const ENTRY_ID_RE = /^e_\d{10,16}$/;
+const DEVICE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const KNOWN_OPS = new Set([
+  'add-book', 'update-book', 'delete-book',
+  'add-entry', 'update-entry', 'delete-entry'
+]);
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const MAX_SHORT_STR = 500;
+const MAX_URL_STR = 2048;
+const MAX_TEXT_STR = 100_000;
+const MAX_COVER_DATA_URL = 512 * 1024;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+function sanitizeHttpsCoverUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_URL_STR) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol === 'https:') return u.href;
+  } catch {}
+  return '';
+}
+
+function sanitizeStoredCoverUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:')) {
+    return (trimmed.length <= MAX_COVER_DATA_URL && SAFE_DATA_IMAGE_RE.test(trimmed)) ? trimmed : '';
+  }
+  return sanitizeHttpsCoverUrl(trimmed);
+}
+
+function sanitizeString(val, maxLen = MAX_SHORT_STR) {
+  if (val == null) return '';
+  if (typeof val === 'string') return val.slice(0, maxLen);
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val).slice(0, maxLen);
+  return '';
+}
+
+function clampTs(val, now = Date.now()) {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return null;
+  return Math.min(val, now + MAX_CLOCK_SKEW_MS);
+}
+
+function sanitizeBookData(raw, isPatch = false, now = Date.now()) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  const has = k => Object.hasOwn(raw, k);
+  if (!isPatch || has('title')) out.title = sanitizeString(raw.title, MAX_SHORT_STR);
+  if (!isPatch || has('author')) out.author = sanitizeString(raw.author, MAX_SHORT_STR);
+  if (!isPatch || has('year')) out.year = sanitizeString(raw.year, 32);
+  if (!isPatch || has('cover')) out.cover = sanitizeStoredCoverUrl(raw.cover);
+  if (has('googleId')) {
+    out.googleId = raw.googleId == null ? null : sanitizeString(raw.googleId, 200);
+  }
+  if (has('kind') && raw.kind === 'quote_book') {
+    out.kind = 'quote_book';
+  }
+  if (has('addedAt')) {
+    const ts = clampTs(raw.addedAt, now);
+    out.addedAt = ts !== null ? ts : 0;
+  } else if (!isPatch) {
+    out.addedAt = 0;
+  }
+  if (has('startedAt')) {
+    if (raw.startedAt === '' || raw.startedAt == null) out.startedAt = '';
+    else {
+      const ts = clampTs(raw.startedAt, now);
+      out.startedAt = ts !== null ? ts : '';
+    }
+  }
+  if (has('finishedAt')) {
+    if (raw.finishedAt === '' || raw.finishedAt == null) out.finishedAt = '';
+    else {
+      const ts = clampTs(raw.finishedAt, now);
+      out.finishedAt = ts !== null ? ts : '';
+    }
+  }
+  if (has('rating')) {
+    if (typeof raw.rating === 'number' && Number.isFinite(raw.rating)) {
+      out.rating = Math.max(0, Math.min(5, raw.rating));
+    } else if (raw.rating === '' || raw.rating == null) {
+      out.rating = '';
+    }
+  }
+  if (has('review')) out.review = sanitizeString(raw.review, MAX_TEXT_STR);
+  return out;
+}
+
+function sanitizeEntryData(raw, isPatch = false, now = Date.now()) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  const has = k => Object.hasOwn(raw, k);
+  if (!isPatch) {
+    if (typeof raw.bookId !== 'string' || !BOOK_ID_RE.test(raw.bookId) || FORBIDDEN_KEYS.has(raw.bookId)) {
+      return null;
+    }
+    out.bookId = raw.bookId;
+  } else if (has('bookId')) {
+    if (typeof raw.bookId !== 'string' || !BOOK_ID_RE.test(raw.bookId) || FORBIDDEN_KEYS.has(raw.bookId)) {
+      return null;
+    }
+    out.bookId = raw.bookId;
+  }
+  if (!isPatch || has('type')) {
+    out.type = raw.type === 'note' ? 'note' : 'quote';
+  }
+  if (!isPatch || has('text')) out.text = sanitizeString(raw.text, MAX_TEXT_STR);
+  if (has('location')) out.location = sanitizeString(raw.location, MAX_SHORT_STR);
+  if (has('author')) out.author = sanitizeString(raw.author, MAX_SHORT_STR);
+  if (has('source')) out.source = sanitizeString(raw.source, MAX_SHORT_STR);
+  if (has('url')) out.url = sanitizeString(raw.url, MAX_URL_STR);
+  if (has('date')) out.date = sanitizeString(raw.date, 64);
+  if (has('notes')) out.notes = sanitizeString(raw.notes, MAX_TEXT_STR);
+  if (has('createdAt')) {
+    const ts = clampTs(raw.createdAt, now);
+    out.createdAt = ts !== null ? ts : 0;
+  } else if (!isPatch) {
+    out.createdAt = 0;
+  }
+  if (has('userAdded')) out.userAdded = Boolean(raw.userAdded);
+  return out;
+}
+
+function validateOp(op, now = Date.now()) {
+  if (!op || typeof op !== 'object' || Array.isArray(op)) return null;
+  if (typeof op.opId !== 'string' || !op.opId || op.opId.length > 128 || FORBIDDEN_KEYS.has(op.opId)) return null;
+  if (typeof op.op !== 'string' || !KNOWN_OPS.has(op.op)) return null;
+  if (typeof op.deviceId !== 'string' || !DEVICE_ID_RE.test(op.deviceId) || FORBIDDEN_KEYS.has(op.deviceId)) return null;
+  const ts = clampTs(op.ts, now);
+  if (ts === null) return null;
+  if (typeof op.entityId !== 'string' || FORBIDDEN_KEYS.has(op.entityId)) return null;
+  const isBookOp = op.op.endsWith('-book');
+  const isEntryOp = op.op.endsWith('-entry');
+  if (isBookOp && !BOOK_ID_RE.test(op.entityId)) return null;
+  if (isEntryOp && !ENTRY_ID_RE.test(op.entityId)) return null;
+
+  let data = {};
+  if (op.op === 'add-book') {
+    data = sanitizeBookData(op.data, false, now);
+  } else if (op.op === 'update-book') {
+    data = sanitizeBookData(op.data, true, now);
+  } else if (op.op === 'add-entry') {
+    data = sanitizeEntryData(op.data, false, now);
+  } else if (op.op === 'update-entry') {
+    data = sanitizeEntryData(op.data, true, now);
+  }
+  if (data === null) return null;
+
+  return {
+    opId: op.opId,
+    op: op.op,
+    entityId: op.entityId,
+    data,
+    ts,
+    deviceId: op.deviceId
+  };
+}
+
+function validateSnapshot(raw, currentSnap = null, now = Date.now()) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.version !== 1 && raw.version !== 2) return null;
+  const lastCompactedTs = clampTs(raw.lastCompactedTs, now);
+  if (lastCompactedTs === null) return null;
+  if (!raw.live || typeof raw.live !== 'object' || Array.isArray(raw.live)) return null;
+  if (raw.tombstones != null && (typeof raw.tombstones !== 'object' || Array.isArray(raw.tombstones))) return null;
+  if (raw.compactedByDevice != null && (typeof raw.compactedByDevice !== 'object' || Array.isArray(raw.compactedByDevice))) return null;
+
+  // Reject rollback snapshots whose lastCompactedTs regresses below our cached snapshot.
+  if (currentSnap && typeof currentSnap.lastCompactedTs === 'number' && lastCompactedTs < currentSnap.lastCompactedTs) {
+    return null;
+  }
+
+  const live = Object.create(null);
+  for (const [eid, st] of Object.entries(raw.live)) {
+    if (FORBIDDEN_KEYS.has(eid)) continue;
+    if (BOOK_ID_RE.test(eid)) {
+      const clean = sanitizeBookData(st, false, now);
+      if (clean) live[eid] = clean;
+    } else if (ENTRY_ID_RE.test(eid)) {
+      const clean = sanitizeEntryData(st, false, now);
+      if (clean) live[eid] = clean;
+    }
+  }
+
+  const tombstones = Object.create(null);
+  if (raw.tombstones) {
+    for (const [eid, tsVal] of Object.entries(raw.tombstones)) {
+      if (FORBIDDEN_KEYS.has(eid) || !ENTITY_ID_RE.test(eid)) continue;
+      const ts = clampTs(tsVal, now);
+      if (ts !== null) tombstones[eid] = ts;
+    }
+  }
+
+  let compactedByDevice;
+  if (raw.compactedByDevice) {
+    compactedByDevice = Object.create(null);
+    for (const [devId, tsVal] of Object.entries(raw.compactedByDevice)) {
+      if (FORBIDDEN_KEYS.has(devId) || !DEVICE_ID_RE.test(devId)) continue;
+      const ts = clampTs(tsVal, now);
+      if (ts !== null) compactedByDevice[devId] = ts;
+    }
+    // Reject rollback if any per-device high-water mark regresses.
+    if (currentSnap && currentSnap.compactedByDevice) {
+      for (const [devId, prevTs] of Object.entries(currentSnap.compactedByDevice)) {
+        const nextTs = compactedByDevice[devId];
+        if (typeof prevTs === 'number' && (typeof nextTs !== 'number' || nextTs < prevTs)) {
+          return null;
+        }
+      }
+    }
+  } else if (currentSnap && currentSnap.compactedByDevice) {
+    // Reject v2 -> v1 downgrade that omits per-device high-water marks.
+    return null;
+  }
+
+  const out = {
+    version: compactedByDevice ? 2 : 1,
+    lastCompactedTs,
+    live,
+    tombstones
+  };
+  if (compactedByDevice) out.compactedByDevice = compactedByDevice;
+  return out;
+}
 
 function localStorageAvailable() {
   try { localStorage.setItem('_test', '1'); localStorage.removeItem('_test'); return true; }
@@ -1715,30 +1949,53 @@ function getDeviceId() {
 }
 const DEVICE_ID = getDeviceId();
 let opSeq = 0;
+let lastOwnOpTs = 0;
 
 // ── Op storage ──────────────────────────────────────
 let localOps = [];   // merged ops from all devices (minus those covered by snapshot)
 let materializedCache = null;
 
-// Snapshot shape: { version: 1, lastCompactedTs: ms, live: { eid: state }, tombstones: { eid: deletedTs } }.
-// Null until the first pull or compaction writes one. See module CLAUDE.md section "Sync policy".
+// Snapshot shape (v2): { version: 2, lastCompactedTs: ms, compactedByDevice: { deviceId: maxTs }, live: { eid: state }, tombstones: { eid: deletedTs } }.
+// Legacy v1 snapshots without compactedByDevice remain readable with safe entity-presence coverage.
 let snapshot = null;
 
 function loadOpsFromStorage() {
   try {
-    if (USE_LS) return JSON.parse(localStorage.getItem(OPS_LS_KEY)) || [];
-    return [];
+    if (!USE_LS) return [];
+    const raw = JSON.parse(localStorage.getItem(OPS_LS_KEY));
+    if (!Array.isArray(raw)) return [];
+    const valid = [];
+    for (const op of raw) {
+      const clean = validateOp(op);
+      if (clean) valid.push(clean);
+    }
+    return valid;
   } catch { return []; }
 }
 
+function reportStorageError(err, label) {
+  const isQuota = err && (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014);
+  const msg = isQuota
+    ? `Storage full — sync or free space so recent ${label} are not lost`
+    : `Could not save ${label}: ${err?.message || err}`;
+  if (typeof addSyncLog === 'function') addSyncLog(`⚠ ${msg}`);
+  if (typeof showToast === 'function') showToast(msg);
+}
+
 function saveOpsToStorage() {
-  if (USE_LS) { try { localStorage.setItem(OPS_LS_KEY, JSON.stringify(localOps)); } catch {} }
+  if (!USE_LS) return;
+  try {
+    localStorage.setItem(OPS_LS_KEY, JSON.stringify(localOps));
+  } catch (err) {
+    reportStorageError(err, 'edits');
+  }
 }
 
 function loadSnapshotFromStorage() {
   try {
-    if (USE_LS) return JSON.parse(localStorage.getItem(SNAPSHOT_LS_KEY)) || null;
-    return null;
+    if (!USE_LS) return null;
+    const raw = JSON.parse(localStorage.getItem(SNAPSHOT_LS_KEY));
+    return raw ? validateSnapshot(raw) : null;
   } catch { return null; }
 }
 
@@ -1747,25 +2004,59 @@ function saveSnapshotToStorage(snap) {
   try {
     if (snap) localStorage.setItem(SNAPSHOT_LS_KEY, JSON.stringify(snap));
     else localStorage.removeItem(SNAPSHOT_LS_KEY);
-  } catch {}
+  } catch (err) {
+    reportStorageError(err, 'snapshot');
+  }
 }
 
-// An op is covered by the snapshot iff its effect is already applied. Marginalia
-// mints fresh entityIds on every add (b_${Date.now()}, e_${Date.now()}), so no
-// entityId ever maps to two different live states; the simple timestamp rule
-// below is safe. Cairn needs a different check at port time because its IDs
-// are content-addressed and the same entity can resurrect.
+// Per-device high-water-mark coverage rule (MARG-04):
+// An op from device D is covered by a v2 snapshot iff compactedByDevice[D]
+// exists and op.ts <= compactedByDevice[D]. Because another device's compaction
+// only advances compactedByDevice[D] for ops from D it actually observed and
+// absorbed, offline edits on device D are never dropped when device B compacts.
+// For legacy v1 snapshots lacking compactedByDevice, we only treat an op as
+// covered if its entity outcome is provably present in live/tombstones, never
+// dropping unpushed offline ops for an uncovered entity.
 function isOpCoveredBySnapshot(op, snap) {
-  if (!snap) return false;
-  return op.ts <= snap.lastCompactedTs;
+  if (!snap || !op) return false;
+  if (snap.compactedByDevice && typeof snap.compactedByDevice === 'object') {
+    const devTs = Object.hasOwn(snap.compactedByDevice, op.deviceId)
+      ? snap.compactedByDevice[op.deviceId]
+      : undefined;
+    if (typeof devTs === 'number' && Number.isFinite(devTs)) {
+      return op.ts <= devTs;
+    }
+    return false;
+  }
+  if (typeof snap.lastCompactedTs !== 'number' || op.ts > snap.lastCompactedTs) {
+    return false;
+  }
+  const hasLive = Boolean(snap.live && Object.hasOwn(snap.live, op.entityId));
+  const hasTomb = Boolean(snap.tombstones && Object.hasOwn(snap.tombstones, op.entityId));
+  if (op.op === 'add-book' || op.op === 'add-entry') {
+    return hasLive || hasTomb;
+  }
+  if (op.op === 'delete-book' || op.op === 'delete-entry' || op.op === 'update-book' || op.op === 'update-entry') {
+    return hasTomb;
+  }
+  return false;
 }
 
 // ── Last-accessed map (local-only, never synced) ────
 function loadLastAccessed() {
+  const out = Object.create(null);
   try {
-    if (USE_LS) return JSON.parse(localStorage.getItem(LAST_ACCESSED_KEY)) || {};
-    return {};
-  } catch { return {}; }
+    if (!USE_LS) return out;
+    const raw = JSON.parse(localStorage.getItem(LAST_ACCESSED_KEY));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw)) {
+        if (!FORBIDDEN_KEYS.has(k) && BOOK_ID_RE.test(k) && typeof v === 'number' && Number.isFinite(v)) {
+          out[k] = v;
+        }
+      }
+    }
+  } catch {}
+  return out;
 }
 function saveLastAccessed(map) {
   if (USE_LS) { try { localStorage.setItem(LAST_ACCESSED_KEY, JSON.stringify(map)); } catch {} }
@@ -1773,40 +2064,71 @@ function saveLastAccessed(map) {
 let lastAccessedMap = loadLastAccessed();
 
 // ── Materialize ops into current state ──────────────
-// Seeded from the snapshot's `live` map (entities whose ops were compacted
-// away), then ops replay on top. Tombstones in the snapshot are the "deleted"
-// marker for those entities so they can't be resurrected by an ops-only reader
-// that has a stale view (and support cairn's content-addressed resurrection
-// case when this pattern ports).
+// Seeded from the snapshot's `live` and `tombstones` maps (entities whose ops
+// were compacted away), then ops replay on top. Tombstones are honored so
+// deleted entities can never be resurrected by stale/replayed ops, and null-
+// prototype maps prevent prototype pollution.
 function materialize(ops, snap) {
-  const books = {};
-  const entries = {};
-  if (snap && snap.live) {
-    for (const [eid, state] of Object.entries(snap.live)) {
-      if (eid.startsWith('b_')) books[eid] = { id: eid, ...state };
-      else if (eid.startsWith('e_')) entries[eid] = { id: eid, ...state };
+  const books = Object.create(null);
+  const entries = Object.create(null);
+  const tombstones = Object.create(null);
+  if (snap && snap.tombstones && typeof snap.tombstones === 'object') {
+    for (const [eid, ts] of Object.entries(snap.tombstones)) {
+      if (!FORBIDDEN_KEYS.has(eid) && ENTITY_ID_RE.test(eid) && typeof ts === 'number' && Number.isFinite(ts)) {
+        tombstones[eid] = ts;
+      }
     }
   }
-  const sorted = [...ops].sort((a, b) => a.ts - b.ts || a.opId.localeCompare(b.opId));
+  if (snap && snap.live && typeof snap.live === 'object') {
+    for (const [eid, st] of Object.entries(snap.live)) {
+      if (FORBIDDEN_KEYS.has(eid) || Object.hasOwn(tombstones, eid)) continue;
+      if (BOOK_ID_RE.test(eid)) {
+        const clean = sanitizeBookData(st, false);
+        if (clean) books[eid] = { ...clean, id: eid };
+      } else if (ENTRY_ID_RE.test(eid)) {
+        const clean = sanitizeEntryData(st, false);
+        if (clean) entries[eid] = { ...clean, id: eid };
+      }
+    }
+  }
+  const validOps = [];
+  for (const rawOp of (Array.isArray(ops) ? ops : [])) {
+    const clean = validateOp(rawOp);
+    if (clean) validOps.push(clean);
+  }
+  const sorted = validOps.sort((a, b) => a.ts - b.ts || a.opId.localeCompare(b.opId));
   for (const op of sorted) {
+    const eid = op.entityId;
     switch (op.op) {
       case 'add-book':
-        books[op.entityId] = { id: op.entityId, ...op.data };
+        if (!Object.hasOwn(tombstones, eid) && !Object.hasOwn(books, eid)) {
+          books[eid] = { ...op.data, id: eid };
+        }
         break;
       case 'update-book':
-        if (books[op.entityId]) Object.assign(books[op.entityId], op.data);
+        if (!Object.hasOwn(tombstones, eid) && Object.hasOwn(books, eid)) {
+          Object.assign(books[eid], op.data);
+          books[eid].id = eid;
+        }
         break;
       case 'delete-book':
-        delete books[op.entityId];
+        delete books[eid];
+        tombstones[eid] = op.ts;
         break;
       case 'add-entry':
-        entries[op.entityId] = { id: op.entityId, ...op.data };
+        if (!Object.hasOwn(tombstones, eid) && !Object.hasOwn(entries, eid)) {
+          entries[eid] = { ...op.data, id: eid };
+        }
         break;
       case 'update-entry':
-        if (entries[op.entityId]) Object.assign(entries[op.entityId], op.data);
+        if (!Object.hasOwn(tombstones, eid) && Object.hasOwn(entries, eid)) {
+          Object.assign(entries[eid], op.data);
+          entries[eid].id = eid;
+        }
         break;
       case 'delete-entry':
-        delete entries[op.entityId];
+        delete entries[eid];
+        tombstones[eid] = op.ts;
         break;
     }
   }
@@ -1822,14 +2144,18 @@ function loadData() {
   }
   // Overlay local-only lastAccessed
   for (const book of materializedCache.books) {
-    if (lastAccessedMap[book.id]) book.lastAccessed = lastAccessedMap[book.id];
+    if (Object.hasOwn(lastAccessedMap, book.id)) book.lastAccessed = lastAccessedMap[book.id];
   }
   return materializedCache;
 }
 
 // ── Create and apply ops ────────────────────────────
 function createOp(opType, entityId, data) {
-  const ts = Date.now();
+  const devHighWater = (snapshot && snapshot.compactedByDevice && Object.hasOwn(snapshot.compactedByDevice, DEVICE_ID))
+    ? snapshot.compactedByDevice[DEVICE_ID]
+    : 0;
+  const ts = Math.max(Date.now(), lastOwnOpTs, devHighWater + 1);
+  lastOwnOpTs = ts;
   const op = {
     opId: `${DEVICE_ID}_${String(ts).padStart(13, '0')}_${String(opSeq).padStart(4, '0')}`,
     op: opType,
@@ -1862,6 +2188,7 @@ function applyOps(opList) {
 }
 
 function setLastAccessed(bookId) {
+  if (typeof bookId !== 'string' || !BOOK_ID_RE.test(bookId) || FORBIDDEN_KEYS.has(bookId)) return;
   lastAccessedMap[bookId] = Date.now();
   saveLastAccessed(lastAccessedMap);
   materializedCache = null;
@@ -1878,6 +2205,46 @@ if (snapshot) {
   localOps = localOps.filter(op => !isOpCoveredBySnapshot(op, snapshot));
 }
 let db = loadData();
+
+// Cross-tab synchronization (L6): merge ops/snapshot written by sibling tabs
+// instead of silently overwriting them on this tab's next save.
+if (USE_LS) {
+  window.addEventListener('storage', (e) => {
+    if (e.key === LAST_ACCESSED_KEY) {
+      lastAccessedMap = loadLastAccessed();
+      materializedCache = null;
+      db = loadData();
+      if (typeof renderShelf === 'function') renderShelf();
+      return;
+    }
+    if (e.key === SNAPSHOT_LS_KEY) {
+      const incomingSnap = loadSnapshotFromStorage();
+      if (incomingSnap) {
+        const validated = validateSnapshot(incomingSnap, snapshot);
+        if (validated) snapshot = validated;
+      }
+    }
+    if (e.key === OPS_LS_KEY || e.key === SNAPSHOT_LS_KEY) {
+      const diskOps = loadOpsFromStorage();
+      const byId = new Map();
+      for (const op of diskOps) byId.set(op.opId, op);
+      for (const op of localOps) {
+        if (!byId.has(op.opId)) byId.set(op.opId, op);
+      }
+      let merged = Array.from(byId.values());
+      if (snapshot) {
+        merged = merged.filter(op => !isOpCoveredBySnapshot(op, snapshot));
+      }
+      localOps = merged;
+      materializedCache = null;
+      db = loadData();
+      if (typeof renderShelf === 'function') renderShelf();
+      if (currentBookId && document.getElementById('screen-book')?.classList.contains('active')) {
+        renderBookDetail();
+      }
+    }
+  });
+}
 let currentBookId = null;
 let currentTab = 'quotes';
 let entryType = 'quote';
@@ -2096,15 +2463,16 @@ function getEntryAttribution(entry, book) {
 function bookCardHTML(book, q) {
   const count = db.entries.filter(e => e.bookId === book.id && e.type === 'quote').length;
   const isQuoteBook = book.kind === 'quote_book';
-  const coverHtml = !isQuoteBook && book.cover
-    ? `<img class="book-cover" src="${esc(book.cover)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">`
+  const safeCover = !isQuoteBook ? sanitizeStoredCoverUrl(book.cover) : '';
+  const coverHtml = safeCover
+    ? `<img class="book-cover" src="${esc(safeCover)}" alt="" loading="lazy">`
     : '';
-  const placeholderStyle = (!isQuoteBook && book.cover) ? 'display:none' : '';
+  const placeholderStyle = safeCover ? 'display:none' : '';
   const placeholderIcon = isQuoteBook ? '📓' : '📗';
   const placeholderCls = isQuoteBook ? ' quote-book-cover' : '';
   const selectedCls = (isDesktop() && currentBookId === book.id) ? ' selected' : '';
   const authorSubtitle = isQuoteBook ? '<span class="quote-book-tag">Quote Collection</span>' : highlight(book.author, q);
-  return `<div class="book-card${selectedCls}" onclick="openBook('${book.id}')">
+  return `<div class="book-card${selectedCls}" data-book-id="${esc(book.id)}">
     <div class="book-cover-wrap">
       ${coverHtml}
       <div class="book-cover-placeholder${placeholderCls}" style="${placeholderStyle}">${placeholderIcon}</div>
@@ -2118,7 +2486,7 @@ function bookCardHTML(book, q) {
         <span class="quote-count">${count} quote${count !== 1 ? 's' : ''}</span>
       </div>
     </div>
-    <button class="btn-add-quick" onclick="event.stopPropagation();quickAddQuote('${book.id}')" title="Add quote">+</button>
+    <button class="btn-add-quick" data-action="quick-add" data-book-id="${esc(book.id)}" title="Add quote">+</button>
   </div>`;
 }
 
@@ -2132,7 +2500,7 @@ function renderShelf() {
   const q = raw.toLowerCase();
 
   // Sort books by most recent entry added.
-  const latestEntry = {};
+  const latestEntry = Object.create(null);
   db.entries.forEach(e => {
     if (!latestEntry[e.bookId] || e.createdAt > latestEntry[e.bookId]) latestEntry[e.bookId] = e.createdAt;
   });
@@ -2154,22 +2522,22 @@ function renderShelf() {
 
   // ── Query: universal grouped search (each section matches its own text) ──
   const matchBooks = books.filter(b =>
-    b.title.toLowerCase().includes(q) ||
-    (b.author || '').toLowerCase().includes(q) ||
+    String(b.title || '').toLowerCase().includes(q) ||
+    String(b.author || '').toLowerCase().includes(q) ||
     String(b.year || '').includes(q)
   );
-  const byRecent = (a,b) => b.createdAt - a.createdAt;
+  const byRecent = (a,b) => (b.createdAt || 0) - (a.createdAt || 0);
   const matchQuotes = db.entries
     .filter(e => e.type === 'quote' && (
-      (e.text||'').toLowerCase().includes(q) ||
-      (e.author||'').toLowerCase().includes(q) ||
-      (e.source||'').toLowerCase().includes(q) ||
-      (e.url||'').toLowerCase().includes(q) ||
-      (e.location||'').toLowerCase().includes(q)
+      String(e.text || '').toLowerCase().includes(q) ||
+      String(e.author || '').toLowerCase().includes(q) ||
+      String(e.source || '').toLowerCase().includes(q) ||
+      String(e.url || '').toLowerCase().includes(q) ||
+      String(e.location || '').toLowerCase().includes(q)
     ))
     .sort(byRecent);
   const matchNotes = db.entries
-    .filter(e => e.type === 'note' && (e.text||'').toLowerCase().includes(q))
+    .filter(e => e.type === 'note' && String(e.text || '').toLowerCase().includes(q))
     .sort(byRecent);
 
   if (!matchBooks.length && !matchQuotes.length && !matchNotes.length) {
@@ -2178,12 +2546,12 @@ function renderShelf() {
       <div class="shelf-empty-icon">🔍</div>
       <h3>Nothing matches &ldquo;${qe}&rdquo;</h3>
       <p>Not on your shelf yet?</p>
-      <button class="btn-primary" onclick="openSearchWithQuery(document.getElementById('shelf-search-input').value.trim())">Search for &ldquo;${qe}&rdquo;</button>
+      <button class="btn-primary" data-action="search-shelf-query">Search for &ldquo;${qe}&rdquo;</button>
     </div>`;
     return;
   }
 
-  const bookById = {};
+  const bookById = Object.create(null);
   db.books.forEach(b => { bookById[b.id] = b; });
   const refHTML = (e) => {
     const b = bookById[e.bookId];
@@ -2197,7 +2565,7 @@ function renderShelf() {
     }
     return `<div class="quote-book-ref">— ${highlight(b.title, q)}${b.author ? ', ' + highlight(b.author, q) : ''}</div>`;
   };
-  const resultHTML = (e, cls) => `<div class="search-result${cls}" onclick="openBook('${e.bookId}')">
+  const resultHTML = (e, cls) => `<div class="search-result${cls}" data-book-id="${esc(e.bookId)}">
     <div class="search-result-text">${highlight(e.text, q)}</div>
     ${refHTML(e)}
   </div>`;
@@ -2226,11 +2594,15 @@ function quickAddQuote(bookId) {
 // ═══════════════════════════════════════════════
 // BOOK SEARCH
 // ═══════════════════════════════════════════════
+let _metaCandidates = [];
+let _searchResultItems = [];
+
 document.getElementById('search-input').addEventListener('input', function() {
   if (manualFormActive) return;
   clearTimeout(searchTimer);
   const q = this.value.trim();
   if (!q) {
+    _searchResultItems = [];
     document.getElementById('search-results').innerHTML = `<div class="search-hint"><div class="search-hint-icon">📚</div>Search for a book to add it to your shelf</div>`;
     return;
   }
@@ -2250,8 +2622,8 @@ async function findMetadata() {
   const book = db.books.find(b => b.id === currentBookId);
   if (!book) return;
 
-  const modal = document.getElementById('modal-meta');
   const body = document.getElementById('modal-meta-body');
+  _metaCandidates = [];
   body.innerHTML = `<div class="spinner"><span class="spin">⟳</span> Searching for "${esc(book.title)}"…</div>`;
   openModalWithHistory('modal-meta');
 
@@ -2263,19 +2635,27 @@ async function findMetadata() {
     return;
   }
 
+  _metaCandidates = merged.map(item => ({
+    googleId: item.id,
+    title: item.title,
+    author: item.author,
+    year: item.year,
+    cover: sanitizeHttpsCoverUrl(item.cover),
+    source: item.source
+  }));
+
   body.innerHTML = `<div style="font-size:13px;color:var(--muted);margin-bottom:12px">Select the correct edition to import its cover and metadata:</div>` +
-    merged.map(item => {
-      const payload = JSON.stringify({ googleId: item.id, title: item.title, author: item.author, year: item.year, cover: item.cover }).replace(/'/g, '&#39;');
+    _metaCandidates.map((item, i) => {
       const coverHtml = item.cover
-        ? `<img class="meta-candidate-cover" src="${esc(item.cover)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="meta-candidate-placeholder" style="display:none">📗</div>`
+        ? `<img class="meta-candidate-cover" src="${esc(item.cover)}" alt=""><div class="meta-candidate-placeholder" style="display:none">📗</div>`
         : `<div class="meta-candidate-placeholder">📗</div>`;
-      return `<div class="meta-candidate" onclick='importMetadata(${payload})'>
+      return `<div class="meta-candidate" data-action="import-meta" data-idx="${i}">
         ${coverHtml}
         <div class="meta-candidate-info">
           <div class="meta-candidate-title">${esc(item.title)}</div>
           ${item.author ? `<div class="meta-candidate-author">${esc(item.author)}</div>` : ''}
           ${item.year ? `<div class="meta-candidate-year">${esc(item.year)}</div>` : ''}
-          <div style="font-size:11px;color:var(--warm-mid);margin-top:2px">${item.source}</div>
+          <div style="font-size:11px;color:var(--warm-mid);margin-top:2px">${esc(item.source)}</div>
         </div>
         <div class="meta-check">›</div>
       </div>`;
@@ -2283,10 +2663,11 @@ async function findMetadata() {
 }
 
 function importMetadata(payload) {
+  if (!payload || typeof payload !== 'object') return;
   db = loadData();
   const book = db.books.find(b => b.id === currentBookId);
   if (!book) return;
-  const updates = { googleId: payload.googleId, cover: payload.cover };
+  const updates = { googleId: payload.googleId, cover: sanitizeHttpsCoverUrl(payload.cover) };
   if (payload.author) updates.author = payload.author;
   if (payload.year) updates.year = payload.year;
   applyOp('update-book', currentBookId, updates);
@@ -2299,12 +2680,13 @@ function importMetadata(payload) {
 // ── Normalise a Google Books item ──────────────────────────────
 function normaliseGoogle(item) {
   const v = item.volumeInfo || {};
-  const cover = (v.imageLinks ? (v.imageLinks.thumbnail || v.imageLinks.smallThumbnail || '') : '').replace('http://', 'https://');
+  const rawCover = (v.imageLinks ? (v.imageLinks.thumbnail || v.imageLinks.smallThumbnail || '') : '').replace(/^http:\/\//i, 'https://');
+  const cover = sanitizeHttpsCoverUrl(rawCover);
   return {
     id: 'gb_' + item.id,
     title: v.title || '',
     author: (v.authors || []).join(', '),
-    year: v.publishedDate ? v.publishedDate.substring(0, 4) : '',
+    year: v.publishedDate ? String(v.publishedDate).substring(0, 4) : '',
     cover,
     source: 'Google Books'
   };
@@ -2312,8 +2694,8 @@ function normaliseGoogle(item) {
 
 // ── Normalise an Open Library doc ──────────────────────────────
 function normaliseOL(doc) {
-  const coverId = doc.cover_i || (doc.cover_edition_key ? null : null);
-  const cover = coverId ? `https://covers.openlibrary.org/b/id/${coverId}-M.jpg` : '';
+  const coverId = (typeof doc.cover_i === 'number' && Number.isFinite(doc.cover_i)) ? doc.cover_i : null;
+  const cover = coverId ? sanitizeHttpsCoverUrl(`https://covers.openlibrary.org/b/id/${coverId}-M.jpg`) : '';
   return {
     id: 'ol_' + (doc.key || doc.cover_edition_key || Math.random()),
     title: doc.title || '',
@@ -2354,6 +2736,7 @@ async function fetchBookResults(query, limit = 10) {
 
 async function searchBooks(q) {
   const el = document.getElementById('search-results');
+  _searchResultItems = [];
   el.innerHTML = `<div class="spinner"><span class="spin">⟳</span> Searching…</div>`;
 
   const merged = await fetchBookResults(q, 12);
@@ -2365,9 +2748,8 @@ async function searchBooks(q) {
   renderSearchResults(merged);
 }
 
-function manualEntryFooter(prefillTitle) {
-  const titleVal = prefillTitle ? prefillTitle.replace(/"/g, '&quot;') : '';
-  return `<div class="manual-add-bar" onclick="showManualForm()">
+function manualEntryFooter() {
+  return `<div class="manual-add-bar" data-action="show-manual-form">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
     </svg>
@@ -2487,24 +2869,32 @@ function addBookManually() {
 
 function renderSearchResults(items) {
   const el = document.getElementById('search-results');
-  el.innerHTML = items.map(item => {
+  _searchResultItems = items.map(item => ({
+    id: item.id,
+    title: item.title,
+    author: item.author,
+    year: item.year,
+    cover: sanitizeHttpsCoverUrl(item.cover),
+    source: item.source
+  }));
+  el.innerHTML = _searchResultItems.map((item, i) => {
     const coverHtml = item.cover
-      ? `<img class="result-cover" src="${esc(item.cover)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="result-cover-placeholder" style="display:none">📗</div>`
+      ? `<img class="result-cover" src="${esc(item.cover)}" alt="" loading="lazy"><div class="result-cover-placeholder" style="display:none">📗</div>`
       : `<div class="result-cover-placeholder">📗</div>`;
-    const bookData = JSON.stringify({ id: item.id, title: item.title, author: item.author, year: item.year, cover: item.cover }).replace(/'/g, '&#39;');
-    return `<div class="search-result-item" onclick='addBookFromSearch(${bookData})'>
+    return `<div class="search-result-item" data-action="add-search-book" data-idx="${i}">
       ${coverHtml}
       <div class="result-info">
         <div class="result-title">${esc(item.title)}</div>
         <div class="result-author">${esc(item.author)}</div>
         ${item.year ? `<div class="result-year">${esc(item.year)}</div>` : ''}
-        <div style="font-size:11px;color:var(--warm-mid);margin-top:2px">${item.source}</div>
+        <div style="font-size:11px;color:var(--warm-mid);margin-top:2px">${esc(item.source)}</div>
       </div>
     </div>`;
   }).join('') + manualEntryFooter();
 }
 
 function addBookFromSearch(bookData) {
+  if (!bookData || typeof bookData !== 'object') return;
   db = loadData();
   // Check if already exists
   const existing = db.books.find(b => b.googleId === bookData.id);
@@ -2519,7 +2909,7 @@ function addBookFromSearch(bookData) {
     title: bookData.title,
     author: bookData.author,
     year: bookData.year,
-    cover: bookData.cover,
+    cover: sanitizeHttpsCoverUrl(bookData.cover),
     addedAt: Date.now()
   });
   setLastAccessed(bookId);
@@ -2548,7 +2938,7 @@ function renderBookDetail() {
         <div class="book-hero-author" style="cursor:default;color:var(--md-primary);font-weight:500">Quote Collection</div>
         <div class="book-hero-year">${count} quote${count !== 1 ? 's' : ''}</div>
         <div class="book-hero-actions">
-          <button class="meta-btn" onclick="openBookEdit()">
+          <button class="meta-btn" data-action="edit-book">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
               <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
@@ -2557,30 +2947,32 @@ function renderBookDetail() {
           </button>
         </div>
       </div>`;
-    document.getElementById('modal-book-title').textContent = book.title;
+    document.getElementById('modal-book-title').textContent = book.title || '';
     renderBookContent();
     return;
   }
 
-  const coverHtml = book.cover
-    ? `<img class="book-hero-cover" src="${esc(book.cover)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="book-hero-cover-placeholder" style="display:none">📗</div>`
-    : `<div class="book-hero-cover-placeholder" onclick="document.getElementById('cover-file').click()" title="Tap to set cover image">📗</div>`;
+  const safeCover = sanitizeStoredCoverUrl(book.cover);
+  const coverHtml = safeCover
+    ? `<img class="book-hero-cover" src="${esc(safeCover)}" alt=""><div class="book-hero-cover-placeholder" style="display:none">📗</div>`
+    : `<div class="book-hero-cover-placeholder" data-action="pick-cover" title="Tap to set cover image">📗</div>`;
+  const startedLabel = book.startedAt ? formatDate(book.startedAt) : '';
   document.getElementById('book-hero').innerHTML = `
     ${coverHtml}
     <div class="book-hero-info">
-      <a class="book-hero-title" href="https://www.google.com/search?q=${encodeURIComponent(book.title + ' book')}" target="_blank" rel="noopener noreferrer">${esc(book.title)}</a>
-      <a class="book-hero-author" href="https://www.google.com/search?q=${encodeURIComponent(book.author)}" target="_blank" rel="noopener noreferrer">${esc(book.author)}</a>
+      <a class="book-hero-title" href="https://www.google.com/search?q=${encodeURIComponent((book.title || '') + ' book')}" target="_blank" rel="noopener noreferrer">${esc(book.title)}</a>
+      <a class="book-hero-author" href="https://www.google.com/search?q=${encodeURIComponent(book.author || '')}" target="_blank" rel="noopener noreferrer">${esc(book.author)}</a>
       ${book.year ? `<div class="book-hero-year">${esc(book.year)}</div>` : ''}
-      ${book.startedAt ? `<div class="book-hero-year">Started ${formatDate(book.startedAt)}</div>` : ''}
+      ${startedLabel ? `<div class="book-hero-year">Started ${esc(startedLabel)}</div>` : ''}
       <div class="book-hero-actions">
-        <button class="meta-btn" onclick="openBookEdit()">
+        <button class="meta-btn" data-action="edit-book">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
           </svg>
           Edit
         </button>
-        <button class="meta-btn" onclick="findMetadata()">
+        <button class="meta-btn" data-action="find-metadata">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
           </svg>
@@ -2589,8 +2981,14 @@ function renderBookDetail() {
       </div>
     </div>`;
 
-  document.getElementById('modal-book-title').textContent = book.title;
+  document.getElementById('modal-book-title').textContent = book.title || '';
   renderBookContent();
+}
+
+function formatDateInput(ts) {
+  if (!ts && ts !== 0) return '';
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 function openBookEdit() {
@@ -2602,8 +3000,7 @@ function openBookEdit() {
   document.getElementById('edit-book-title').value = book.title || '';
   document.getElementById('edit-book-author').value = book.author || '';
   document.getElementById('edit-book-year').value = book.year || '';
-  document.getElementById('edit-book-started').value = book.startedAt
-    ? new Date(book.startedAt).toISOString().slice(0, 10) : '';
+  document.getElementById('edit-book-started').value = formatDateInput(book.startedAt);
 
   document.getElementById('edit-author-group').style.display = isQuoteBook ? 'none' : '';
   document.getElementById('edit-year-group').style.display = isQuoteBook ? 'none' : '';
@@ -2657,7 +3054,7 @@ function renderBookContent() {
     return;
   }
 
-  const sorted = [...entries].sort((a,b) => b.createdAt - a.createdAt);
+  const sorted = [...entries].sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0));
 
   if (type === 'quote') {
     el.innerHTML = `<div class="section-label">${entries.length} quote${entries.length !== 1 ? 's' : ''}</div>` +
@@ -2673,26 +3070,30 @@ function renderBookContent() {
           const safeUrl = sanitizeQuoteUrl(attr.url);
           if (safeUrl) {
             const domain = formatUrlDomain(safeUrl);
-            metaHtml += `<div class="quote-link"><a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">🔗 ${esc(domain)}</a></div>`;
+            metaHtml += `<div class="quote-link"><a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">🔗 ${esc(domain)}</a></div>`;
           }
         }
+        const eid = esc(e.id);
         return `
-        <div class="quote-card" data-id="${e.id}" onclick="openEditModal('${e.id}')">
-          <button class="quote-delete" onclick="event.stopPropagation();deleteEntry('${e.id}')" title="Delete">✕</button>
+        <div class="quote-card" data-action="edit-entry" data-id="${eid}">
+          <button class="quote-delete" data-action="delete-entry" data-id="${eid}" title="Delete">✕</button>
           <div class="quote-text">${esc(e.text)}</div>
           ${metaHtml}
-          ${e.userAdded ? `<div class="quote-date">${formatDate(e.createdAt)}</div>` : ''}
-          <button class="quote-copy" onclick="event.stopPropagation();copyQuote('${e.id}')" title="Copy quote"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>
+          ${e.userAdded ? `<div class="quote-date">${esc(formatDate(e.createdAt))}</div>` : ''}
+          <button class="quote-copy" data-action="copy-quote" data-id="${eid}" title="Copy quote"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>
         </div>`;
       }).join('');
   } else {
     el.innerHTML = `<div class="section-label">${entries.length} note${entries.length !== 1 ? 's' : ''}</div>` +
-      sorted.map(e => `
-        <div class="note-card" data-id="${e.id}" onclick="openEditModal('${e.id}')">
-          <button class="note-delete" onclick="event.stopPropagation();deleteEntry('${e.id}')" title="Delete">✕</button>
+      sorted.map(e => {
+        const eid = esc(e.id);
+        return `
+        <div class="note-card" data-action="edit-entry" data-id="${eid}">
+          <button class="note-delete" data-action="delete-entry" data-id="${eid}" title="Delete">✕</button>
           <div class="note-text">${esc(e.text)}</div>
-          ${e.userAdded ? `<div class="note-date">${formatDate(e.createdAt)}</div>` : ''}
-        </div>`).join('');
+          ${e.userAdded ? `<div class="note-date">${esc(formatDate(e.createdAt))}</div>` : ''}
+        </div>`;
+      }).join('');
   }
 }
 
@@ -2739,7 +3140,8 @@ function deleteEntry(id) {
   const entry = db.entries.find(e => e.id === id);
   if (!entry) return;
   const label = entry.type === 'quote' ? 'quote' : 'note';
-  const preview = entry.text.length > 60 ? entry.text.substring(0, 60) + '…' : entry.text;
+  const text = String(entry.text || '');
+  const preview = text.length > 60 ? text.substring(0, 60) + '…' : text;
   if (!confirm(`Delete this ${label}?\n\n"${preview}"`)) return;
   applyOp('delete-entry', id, {});
   db = loadData();
@@ -2776,7 +3178,8 @@ function openAddModal() {
 
   // Set modal title to book/collection name
   if (book) {
-    document.getElementById('modal-book-title').textContent = book.title.length > 28 ? book.title.substring(0,28) + '…' : book.title;
+    const title = String(book.title || '');
+    document.getElementById('modal-book-title').textContent = title.length > 28 ? title.substring(0,28) + '…' : title;
   }
 }
 
@@ -2807,7 +3210,7 @@ function openEditModal(id) {
     const quoteBooks = db.books.filter(b => b.kind === 'quote_book');
     if (quoteBooks.length > 1) {
       bookSelect.innerHTML = quoteBooks.map(b => 
-        `<option value="${b.id}" ${b.id === currentBookId ? 'selected' : ''}>${esc(b.title)}</option>`
+        `<option value="${esc(b.id)}" ${b.id === currentBookId ? 'selected' : ''}>${esc(b.title)}</option>`
       ).join('');
       moveGroup.style.display = 'block';
     } else {
@@ -2975,10 +3378,114 @@ function populateLocationSuggestions() {
   container.innerHTML = `<div class="location-suggestions-list">
     <div class="location-suggestions-label">Previous locations</div>
     ${locations.map(loc =>
-      `<button class="location-suggestion" type="button" onclick="document.getElementById('entry-location').value = this.textContent; document.getElementById('entry-location').focus()">${esc(loc)}</button>`
+      `<button class="location-suggestion" type="button">${esc(loc)}</button>`
     ).join('')}
   </div>`;
 }
+
+// ── Delegated event listeners (MARG-01, MARG-02) ────────────────────────
+document.getElementById('shelf-list').addEventListener('click', (e) => {
+  const quickBtn = e.target.closest('[data-action="quick-add"]');
+  if (quickBtn) {
+    e.stopPropagation();
+    const bookId = quickBtn.dataset.bookId;
+    if (bookId) quickAddQuote(bookId);
+    return;
+  }
+  const searchBtn = e.target.closest('[data-action="search-shelf-query"]');
+  if (searchBtn) {
+    openSearchWithQuery(document.getElementById('shelf-search-input').value.trim());
+    return;
+  }
+  const bookTarget = e.target.closest('[data-book-id]');
+  if (bookTarget) {
+    const bookId = bookTarget.dataset.bookId;
+    if (bookId) openBook(bookId);
+  }
+});
+
+document.getElementById('modal-meta-body').addEventListener('click', (e) => {
+  const itemEl = e.target.closest('[data-action="import-meta"]');
+  if (!itemEl) return;
+  const idx = Number(itemEl.dataset.idx);
+  if (Number.isInteger(idx) && idx >= 0 && idx < _metaCandidates.length) {
+    importMetadata(_metaCandidates[idx]);
+  }
+});
+
+document.getElementById('search-results').addEventListener('click', (e) => {
+  const manualEl = e.target.closest('[data-action="show-manual-form"]');
+  if (manualEl) {
+    showManualForm();
+    return;
+  }
+  const itemEl = e.target.closest('[data-action="add-search-book"]');
+  if (!itemEl) return;
+  const idx = Number(itemEl.dataset.idx);
+  if (Number.isInteger(idx) && idx >= 0 && idx < _searchResultItems.length) {
+    addBookFromSearch(_searchResultItems[idx]);
+  }
+});
+
+document.getElementById('book-hero').addEventListener('click', (e) => {
+  const actionEl = e.target.closest('[data-action]');
+  if (!actionEl) return;
+  const action = actionEl.dataset.action;
+  if (action === 'pick-cover') document.getElementById('cover-file').click();
+  else if (action === 'edit-book') openBookEdit();
+  else if (action === 'find-metadata') findMetadata();
+});
+
+document.getElementById('book-content').addEventListener('click', (e) => {
+  if (e.target.closest('.quote-link a')) return;
+  const deleteBtn = e.target.closest('[data-action="delete-entry"]');
+  if (deleteBtn) {
+    e.stopPropagation();
+    const id = deleteBtn.dataset.id;
+    if (id) deleteEntry(id);
+    return;
+  }
+  const copyBtn = e.target.closest('[data-action="copy-quote"]');
+  if (copyBtn) {
+    e.stopPropagation();
+    const id = copyBtn.dataset.id;
+    if (id) copyQuote(id);
+    return;
+  }
+  const card = e.target.closest('[data-action="edit-entry"]');
+  if (card) {
+    const id = card.dataset.id;
+    if (id) openEditModal(id);
+  }
+});
+
+document.getElementById('location-suggestions').addEventListener('click', (e) => {
+  const btn = e.target.closest('.location-suggestion');
+  if (!btn) return;
+  const locInput = document.getElementById('entry-location');
+  locInput.value = btn.textContent;
+  locInput.focus();
+});
+
+document.getElementById('gh-settings-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (typeof window.saveGitHubSettings === 'function') window.saveGitHubSettings();
+});
+
+document.getElementById('gemini-key-group').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saveGeminiSettings();
+});
+
+// Capture-phase fallback for cover <img> load errors (replaces inline onerror)
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== 'IMG') return;
+  if (img.matches('.book-cover, .book-hero-cover, .meta-candidate-cover, .result-cover')) {
+    img.style.display = 'none';
+    if (img.nextElementSibling) img.nextElementSibling.style.display = 'flex';
+  }
+}, true);
 
 // Close modals on overlay click
 document.getElementById('modal-add').addEventListener('click', function(e) {
@@ -3003,6 +3510,7 @@ function esc(str) {
 
 function formatDate(ts) {
   const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
@@ -3053,17 +3561,25 @@ function updateSettingsFields() {
   const t = document.getElementById('gh-token');
   if (u) u.value = s.username || '';
   if (r) r.value = s.repo || 'personal-data';
-  if (t) t.value = s.token || '';
+  if (t) {
+    // Never repopulate raw secrets into DOM input values (M5).
+    t.value = '';
+    t.placeholder = s.token ? 'Token saved (leave blank to keep)' : 'github_pat_…';
+  }
   // OCR settings
   const eng = document.getElementById('ocr-engine');
   if (eng) eng.value = loadOCREngine();
   const aeng = document.getElementById('audio-engine');
   if (aeng) aeng.value = loadAudioEngine();
   updateGeminiKeyVisibility();
+  const hasGeminiKey = Boolean(loadGeminiKey());
   const gk = document.getElementById('gemini-key');
-  if (gk) gk.value = loadGeminiKey() || '';
+  if (gk) {
+    gk.value = '';
+    gk.placeholder = hasGeminiKey ? 'API key saved (leave blank to keep)' : 'AIza…';
+  }
   const forgetBtn = document.getElementById('btn-forget-gemini');
-  if (forgetBtn) forgetBtn.style.display = loadGeminiKey() ? '' : 'none';
+  if (forgetBtn) forgetBtn.style.display = hasGeminiKey ? '' : 'none';
   refreshPersistButton();
 }
 
@@ -3138,9 +3654,10 @@ function saveGeminiKey(key) {
 }
 
 async function saveGeminiSettings() {
-  const key = document.getElementById('gemini-key').value.trim();
+  const inputKey = document.getElementById('gemini-key').value.trim();
+  const prevKey = loadGeminiKey();
+  const key = inputKey || prevKey;
   if (!key) { showToast('Please enter an API key'); return; }
-  saveGeminiKey(key);
 
   const row = document.getElementById('gemini-status-row');
   const msg = document.getElementById('gemini-status-msg');
@@ -3160,16 +3677,30 @@ async function saveGeminiSettings() {
       })
     });
     if (res.ok) {
+      saveGeminiKey(key);
       msg.textContent = '✓ Key is valid!';
       updateSettingsFields();
     } else {
       const err = await res.json().catch(() => ({}));
-      msg.textContent = `✗ Error: ${err.error?.message || `HTTP ${res.status}`}`;
-      saveGeminiKey('');
+      const errStatus = String(err.error?.status || '');
+      const errMessage = String(err.error?.message || '');
+      msg.textContent = `✗ Error: ${errMessage || `HTTP ${res.status}`}`;
+      // Only wipe a previously stored key on an explicit 400/403 invalid-key
+      // response when re-testing that stored key; never wipe on transient 5xx
+      // or when a newly typed candidate key fails (prevKey stays intact).
+      const isInvalidKey = (res.status === 400 || res.status === 403) && (
+        /API_KEY_INVALID|INVALID_ARGUMENT|PERMISSION_DENIED/i.test(errStatus) ||
+        /api.?key|invalid|forbidden|unauthenticated/i.test(errMessage) ||
+        res.status === 403
+      );
+      if (isInvalidKey && prevKey && key === prevKey) {
+        saveGeminiKey('');
+        updateSettingsFields();
+      }
     }
-  } catch(e) {
+  } catch (e) {
+    // Transient network error: preserve existing saved key (L7).
     msg.textContent = `✗ Network error: ${e.message}`;
-    saveGeminiKey('');
   }
 }
 
@@ -3178,6 +3709,7 @@ function forgetGeminiKey() {
   document.getElementById('gemini-key').value = '';
   document.getElementById('gemini-status-row').style.display = 'none';
   document.getElementById('btn-forget-gemini').style.display = 'none';
+  updateSettingsFields();
   showToast('Gemini key removed');
 }
 
@@ -3417,9 +3949,9 @@ function askAI(destination) {
   const url = AI_URLS[destination];
   navigator.clipboard.writeText(prompt).then(() => {
     showToast('Prompt copied — opening ' + (destination === 'claude' ? 'Claude' : 'Gemini'));
-    setTimeout(() => window.open(url, '_blank'), 600);
+    setTimeout(() => window.open(url, '_blank', 'noopener,noreferrer'), 600);
   }).catch(() => {
-    const win = window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
     showToast('Prompt could not be copied — paste manually');
   });
 }
@@ -3467,6 +3999,13 @@ globalThis.marginaliaState = {
   invalidateMaterialized() { materializedCache = null; },
   reloadDb() { db = loadData(); },
   DEVICE_ID,
+  FORBIDDEN_KEYS,
+  ENTITY_ID_RE,
+  BOOK_ID_RE,
+  ENTRY_ID_RE,
+  DEVICE_ID_RE,
+  validateOp,
+  validateSnapshot,
   isOpCoveredBySnapshot,
   saveOpsToStorage,
   saveSnapshotToStorage,
@@ -3544,7 +4083,7 @@ if ('serviceWorker' in navigator) {
 
 <!-- ══ SYNC MODULE GLUE ══════════════════════════════════════════════ -->
 <script type="module">
-import { PersonalSync } from './shared/personal-sync.mjs';
+import { PersonalSync, buildPath } from './shared/personal-sync.mjs';
 import { createTranscriber, transcribeSamples, resampleTo16k, encodeWav, TARGET_SAMPLE_RATE } from './transcribe.mjs';
 
 const APP_NAME = 'marginalia';
@@ -3594,7 +4133,12 @@ function getDeviceOps() {
 
 function onOpsMerged(allOps) {
   const snap = state.snapshot;
-  const filtered = snap ? allOps.filter(op => !state.isOpCoveredBySnapshot(op, snap)) : allOps;
+  const validated = [];
+  for (const op of (Array.isArray(allOps) ? allOps : [])) {
+    const clean = state.validateOp(op);
+    if (clean) validated.push(clean);
+  }
+  const filtered = snap ? validated.filter(op => !state.isOpCoveredBySnapshot(op, snap)) : validated;
   state.localOps = filtered;
   state.invalidateMaterialized();
   state.saveOpsToStorage();
@@ -3615,13 +4159,60 @@ sync.on('status', state.setSyncStatus);
 state.setSyncStatus('', getSettings() ? 'idle' : 'local');
 
 // ── Snapshot IO (app-layer; the module is ops-only in v1) ────────────────
-// Path is hard-coded under apps/marginalia/ so it inherits the same
-// isolation the module enforces for ops. If/when this pattern stabilizes
-// for cairn too, it's a candidate for extraction into personal-sync.mjs.
+// Validates username, repo, sha, and parsed URL origin/pathname so snapshot
+// and repo fetches inherit the same isolation rails as personal-sync.mjs (L3).
 const SNAPSHOT_REL = 'snapshot.json';
+const GH_USERNAME_RE = /^[a-zA-Z0-9-]+$/;
+const GH_REPO_RE = /^[a-zA-Z0-9._-]+$/;
+const GH_SHA_RE = /^[a-f0-9]{40}$/;
+
+function validateGHRepoSettings(settings) {
+  if (!settings || typeof settings.username !== 'string' || !GH_USERNAME_RE.test(settings.username)) {
+    throw new Error(`Invalid GitHub username: ${JSON.stringify(settings?.username)}`);
+  }
+  if (
+    typeof settings.repo !== 'string' ||
+    !GH_REPO_RE.test(settings.repo) ||
+    settings.repo === '.' ||
+    settings.repo === '..'
+  ) {
+    throw new Error(`Invalid GitHub repo: ${JSON.stringify(settings?.repo)}`);
+  }
+}
+
+function assertSafeGitHubUrl(url, expectedPathname) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Invalid GitHub URL: ${url}`);
+  }
+  if (parsed.origin !== 'https://api.github.com' || parsed.pathname !== expectedPathname || parsed.search || parsed.hash) {
+    throw new Error(`GitHub URL outside allowed scope: ${url}`);
+  }
+  return parsed.href;
+}
+
+function repoUrl(settings) {
+  validateGHRepoSettings(settings);
+  const expectedPath = `/repos/${settings.username}/${settings.repo}`;
+  return assertSafeGitHubUrl(`https://api.github.com${expectedPath}`, expectedPath);
+}
 
 function snapshotUrl(settings) {
-  return `https://api.github.com/repos/${settings.username}/${settings.repo}/contents/apps/${APP_NAME}/${SNAPSHOT_REL}`;
+  validateGHRepoSettings(settings);
+  const relPath = buildPath(APP_NAME, SNAPSHOT_REL);
+  const expectedPath = `/repos/${settings.username}/${settings.repo}/contents/${relPath}`;
+  return assertSafeGitHubUrl(`https://api.github.com${expectedPath}`, expectedPath);
+}
+
+function blobUrl(settings, sha) {
+  validateGHRepoSettings(settings);
+  if (typeof sha !== 'string' || !GH_SHA_RE.test(sha)) {
+    throw new Error(`Invalid Git blob SHA: ${JSON.stringify(sha)}`);
+  }
+  const expectedPath = `/repos/${settings.username}/${settings.repo}/git/blobs/${sha}`;
+  return assertSafeGitHubUrl(`https://api.github.com${expectedPath}`, expectedPath);
 }
 
 function ghHeaders(token) {
@@ -3644,7 +4235,7 @@ async function fetchSnapshot(settings) {
   // Contents API returns empty content for files >1MB. Fall back to git blob API.
   if (!b64 && data?.sha) {
     const blobRes = await fetch(
-      `https://api.github.com/repos/${settings.username}/${settings.repo}/git/blobs/${data.sha}`,
+      blobUrl(settings, data.sha),
       { headers: ghHeaders(settings.token) }
     );
     if (blobRes.ok) {
@@ -3654,10 +4245,17 @@ async function fetchSnapshot(settings) {
   }
   if (!b64) return { snapshot: null, sha: data?.sha || null };
   const parsed = JSON.parse(b64decode(b64));
-  return { snapshot: parsed, sha: data.sha };
+  const validated = state.validateSnapshot(parsed, state.snapshot);
+  if (!validated) {
+    throw new Error('Remote snapshot failed validation or attempted rollback');
+  }
+  return { snapshot: validated, sha: data.sha };
 }
 
 async function putSnapshot(settings, snap, sha, message) {
+  if (sha != null && (typeof sha !== 'string' || !GH_SHA_RE.test(sha))) {
+    throw new Error(`Invalid snapshot SHA: ${JSON.stringify(sha)}`);
+  }
   const body = {
     message: message || `apps/${APP_NAME}/snapshot.json: compaction`,
     content: b64encode(JSON.stringify(snap, null, 2)),
@@ -3683,6 +4281,7 @@ const _pull = sync.pull.bind(sync);
 sync.pull = async () => {
   const settings = getSettings();
   let snapshotChanged = false;
+  let snapshotFailed = false;
   if (settings) {
     try {
       state.addSyncLog('↻ Fetching snapshot…');
@@ -3690,7 +4289,7 @@ sync.pull = async () => {
       if (remoteSnap) {
         state.snapshot = remoteSnap;
         state.saveSnapshotToStorage(remoteSnap);
-        if (sha) localStorage.setItem(SNAPSHOT_SHA_KEY, sha);
+        if (sha && GH_SHA_RE.test(sha)) localStorage.setItem(SNAPSHOT_SHA_KEY, sha);
         snapshotChanged = true;
         const liveKeys = Object.keys(remoteSnap.live || {});
         const books = liveKeys.filter(k => k.startsWith('b_')).length;
@@ -3700,6 +4299,7 @@ sync.pull = async () => {
         state.addSyncLog('↳ No remote snapshot');
       }
     } catch (e) {
+      snapshotFailed = true;
       state.addSyncLog(`⚠ Snapshot fetch failed: ${e.message}`);
     }
   }
@@ -3711,6 +4311,9 @@ sync.pull = async () => {
   // the app looks empty even though state.snapshot holds the data.
   if (snapshotChanged && result && result.initialized === false) {
     onOpsMerged(state.localOps);
+  }
+  if (result && typeof result === 'object' && snapshotFailed) {
+    return { ...result, snapshotFailed: true };
   }
   return result;
 };
@@ -3740,30 +4343,69 @@ function nextSlotAfter(afterMs, slot) {
 }
 
 function absorbIntoSnapshot(base, ops) {
-  const live = { ...(base?.live || {}) };
-  const tombstones = { ...(base?.tombstones || {}) };
-  const sorted = [...ops].sort((a, b) => a.ts - b.ts || a.opId.localeCompare(b.opId));
-  let maxTs = base?.lastCompactedTs || 0;
+  const live = Object.create(null);
+  const tombstones = Object.create(null);
+  const compactedByDevice = Object.create(null);
+
+  if (base?.tombstones && typeof base.tombstones === 'object') {
+    for (const [eid, ts] of Object.entries(base.tombstones)) {
+      if (!state.FORBIDDEN_KEYS.has(eid) && state.ENTITY_ID_RE.test(eid) && typeof ts === 'number' && Number.isFinite(ts)) {
+        tombstones[eid] = ts;
+      }
+    }
+  }
+  if (base?.live && typeof base.live === 'object') {
+    for (const [eid, st] of Object.entries(base.live)) {
+      if (!state.FORBIDDEN_KEYS.has(eid) && state.ENTITY_ID_RE.test(eid) && !Object.hasOwn(tombstones, eid) && st && typeof st === 'object') {
+        live[eid] = { ...st };
+      }
+    }
+  }
+  if (base?.compactedByDevice && typeof base.compactedByDevice === 'object') {
+    for (const [devId, ts] of Object.entries(base.compactedByDevice)) {
+      if (!state.FORBIDDEN_KEYS.has(devId) && state.DEVICE_ID_RE.test(devId) && typeof ts === 'number' && Number.isFinite(ts)) {
+        compactedByDevice[devId] = ts;
+      }
+    }
+  }
+
+  const validOps = [];
+  for (const rawOp of (Array.isArray(ops) ? ops : [])) {
+    const clean = state.validateOp(rawOp);
+    if (clean) validOps.push(clean);
+  }
+  const sorted = validOps.sort((a, b) => a.ts - b.ts || a.opId.localeCompare(b.opId));
+  let maxTs = (typeof base?.lastCompactedTs === 'number' && Number.isFinite(base.lastCompactedTs))
+    ? base.lastCompactedTs
+    : 0;
+
   for (const op of sorted) {
     if (op.ts > maxTs) maxTs = op.ts;
+    const prevDevTs = Object.hasOwn(compactedByDevice, op.deviceId) ? compactedByDevice[op.deviceId] : 0;
+    if (op.ts > prevDevTs) compactedByDevice[op.deviceId] = op.ts;
+
+    const eid = op.entityId;
     switch (op.op) {
       case 'add-book':
       case 'add-entry':
-        live[op.entityId] = { ...op.data };
-        delete tombstones[op.entityId];
+        if (!Object.hasOwn(tombstones, eid) && !Object.hasOwn(live, eid)) {
+          live[eid] = { ...op.data };
+        }
         break;
       case 'update-book':
       case 'update-entry':
-        if (live[op.entityId]) Object.assign(live[op.entityId], op.data);
+        if (!Object.hasOwn(tombstones, eid) && Object.hasOwn(live, eid)) {
+          Object.assign(live[eid], op.data);
+        }
         break;
       case 'delete-book':
       case 'delete-entry':
-        delete live[op.entityId];
-        tombstones[op.entityId] = op.ts;
+        delete live[eid];
+        tombstones[eid] = Math.max(Object.hasOwn(tombstones, eid) ? tombstones[eid] : 0, op.ts);
         break;
     }
   }
-  return { version: 1, lastCompactedTs: maxTs, live, tombstones };
+  return { version: 2, lastCompactedTs: maxTs, compactedByDevice, live, tombstones };
 }
 
 let compactionInFlight = false;
@@ -3792,18 +4434,23 @@ async function maybeCompact() {
 async function runCompaction(settings) {
   let retries = 3;
   while (retries-- > 0) {
-    // 1. Fresh pull so our ops view is up to date.
-    await sync.pull();
-    const baseSnap = state.snapshot || { version: 1, lastCompactedTs: 0, live: {}, tombstones: {} };
+    // 1. Fresh pull so our ops view is up to date. Abort if pull fails so we
+    //    never compact a stale view or drop unseen foreign ops (MARG-04).
+    const pullRes = await sync.pull();
+    if (!pullRes || pullRes.ok === false || pullRes.snapshotFailed) {
+      state.addSyncLog('⚠ Compaction aborted: pull failed');
+      return;
+    }
+    const baseSnap = state.snapshot || { version: 2, lastCompactedTs: 0, compactedByDevice: Object.create(null), live: Object.create(null), tombstones: Object.create(null) };
     const baseSha = localStorage.getItem(SNAPSHOT_SHA_KEY) || null;
 
-    // 2. Identify absorb-eligible ops: newer than snapshot's cutoff, older
+    // 2. Identify absorb-eligible ops: not yet covered by baseSnap, older
     //    than the grace window, and belonging to an op type the snapshot
     //    understands (skip anything unknown for forward-compat).
     const cutoff = Date.now() - COMPACT_GRACE_MS;
     const knownOps = new Set(['add-book','update-book','delete-book','add-entry','update-entry','delete-entry']);
     const toAbsorb = state.localOps.filter(op =>
-      knownOps.has(op.op) && op.ts > baseSnap.lastCompactedTs && op.ts <= cutoff
+      knownOps.has(op.op) && !state.isOpCoveredBySnapshot(op, baseSnap) && op.ts <= cutoff
     );
     if (toAbsorb.length < COMPACT_MIN_OPS) {
       state.addSyncLog(`… Compaction skipped (${toAbsorb.length} eligible op(s))`);
@@ -3828,7 +4475,7 @@ async function runCompaction(settings) {
       state.addSyncLog(`✗ Snapshot PUT failed: ${result.code}`);
       return;
     }
-    if (result.sha) localStorage.setItem(SNAPSHOT_SHA_KEY, result.sha);
+    if (result.sha && GH_SHA_RE.test(result.sha)) localStorage.setItem(SNAPSHOT_SHA_KEY, result.sha);
 
     // 5. Commit locally: swap in new snapshot, drop covered ops, rematerialize.
     state.snapshot = newSnap;
@@ -3848,22 +4495,34 @@ async function runCompaction(settings) {
   state.addSyncLog('✗ Compaction gave up after 3 retries');
 }
 
-// ── Settings handlers (onclick targets in the HTML) ──────────────────────
+// ── Settings handlers ────────────────────────────────────────────────────
 window.saveGitHubSettings = async () => {
+  const existing = state.loadGHSettings();
   const username = document.getElementById('gh-username').value.trim();
   const repo = document.getElementById('gh-repo').value.trim() || 'personal-data';
-  const token = document.getElementById('gh-token').value.trim();
+  const tokenInput = document.getElementById('gh-token').value.trim();
+  const token = tokenInput || existing.token || '';
   if (!username || !token) { globalThis.showToast?.('Please fill in username and token'); return; }
-  state.saveGHSettings({ username, repo, token });
 
   const row = document.getElementById('gh-status-row');
   const msg = document.getElementById('gh-status-msg');
+  let targetUrl;
+  try {
+    targetUrl = repoUrl({ username, repo });
+  } catch (e) {
+    row.style.display = 'flex';
+    msg.textContent = `✗ ${e.message}`;
+    globalThis.showToast?.('Invalid GitHub username or repository name');
+    return;
+  }
+
+  state.saveGHSettings({ username, repo, token });
   row.style.display = 'flex';
   msg.textContent = 'Testing connection…';
   state.addSyncLog('Testing GitHub connection…');
 
   try {
-    const res = await fetch(`https://api.github.com/repos/${username}/${repo}`, {
+    const res = await fetch(targetUrl, {
       headers: { 'Authorization': `token ${token}`, 'Accept': 'application/vnd.github.v3+json' },
     });
     if (!res.ok) {
@@ -3918,7 +4577,7 @@ window.forceUpdate = async () => {
     }
     if ('caches' in window) {
       const keys = await caches.keys();
-      await Promise.all(keys.filter(k => k.startsWith('marginalia-v')).map(k => caches.delete(k)));
+      await Promise.all(keys.filter(k => /^marginalia-v\d+$/.test(k)).map(k => caches.delete(k)));
     }
   } catch (e) {
     state.addSyncLog(`⚠ Force update error: ${e.message}`);

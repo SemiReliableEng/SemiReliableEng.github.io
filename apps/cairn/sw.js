@@ -15,7 +15,7 @@
 //                       imported hikes) doesn't get wiped on every UI release.
 //   RIDGE_CACHE       — static Bay Area Ridge Trail geometry (ridge-trail.json);
 //                       preserved across shell bumps.
-const CACHE = 'cairn-v47';
+const CACHE = 'cairn-v48';
 const VENDOR_CACHE = 'cairn-vendor-v1';
 const BASE_TILES_CACHE = 'cairn-tiles-base-v2';
 const TILES_CACHE = 'cairn-tiles-v1';
@@ -42,11 +42,23 @@ const APP_SHELL = [
   './shared/personal-sync.mjs',
 ];
 
-const VENDOR_URLS = [
-  'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
-  'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js',
+const MAX_RUNTIME_TILES = 4000;
+
+const VENDOR_ASSETS = [
+  {
+    url: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
+    integrity: 'sha384-c6Rcwz4e4CITMbu/NBmnNS8yN2sC3cUElMEMfP3vqqKFp7GOYaaBBCqmaWBjmkjb',
+  },
+  {
+    url: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js',
+    integrity: 'sha384-NElt3Op+9NBMCYaef5HxeJmU4Xeard/Lku8ek6hoPTvYkQPh3zLIrJP7KiRocsxO',
+  },
+  {
+    url: 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js',
+    integrity: 'sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD',
+  },
 ];
+const VENDOR_INTEGRITY = new Map(VENDOR_ASSETS.map((a) => [a.url, a.integrity]));
 
 // CDN deps are cached into VENDOR_CACHE so they survive app-shell bumps.
 const CDN_HOSTS = new Set([
@@ -61,6 +73,28 @@ const TILE_HOSTS = new Set([
   'server.arcgisonline.com',
   'services.arcgisonline.com',
 ]);
+
+let tileTrimPromise = null;
+async function trimRuntimeTiles(cache) {
+  if (tileTrimPromise) return tileTrimPromise;
+  tileTrimPromise = (async () => {
+    const keys = await cache.keys();
+    if (keys.length > MAX_RUNTIME_TILES) {
+      const excess = keys.length - MAX_RUNTIME_TILES;
+      await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
+    }
+  })().finally(() => { tileTrimPromise = null; });
+  return tileTrimPromise;
+}
+
+async function matchInCaches(cacheNames, req) {
+  for (const name of cacheNames) {
+    const c = await caches.open(name);
+    const hit = await c.match(req);
+    if (hit) return hit;
+  }
+  return undefined;
+}
 
 // ── base-tile precache list (z6-11 over Bay Area bbox) ────────────────
 // Generated deterministically at SW load so the URL set lives next to the
@@ -118,11 +152,11 @@ self.addEventListener('install', (e) => {
     const vendor = caches.open(VENDOR_CACHE).then(async (c) => {
       const existing = new Set((await c.keys()).map((r) => r.url));
       await Promise.allSettled(
-        VENDOR_URLS
-          .filter((u) => !existing.has(u))
-          .map(async (u) => {
-            const res = await fetch(new Request(u, { mode: 'cors', credentials: 'omit' }));
-            if (res.ok) await c.put(u, res);
+        VENDOR_ASSETS
+          .filter((a) => !existing.has(a.url))
+          .map(async ({ url, integrity }) => {
+            const res = await fetch(new Request(url, { mode: 'cors', credentials: 'omit', integrity }));
+            if (res.ok) await c.put(url, res);
           })
       );
     });
@@ -186,24 +220,24 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Map tiles: cache-first scoped to TILES_CACHE then BASE_TILES_CACHE (avoids
+  // Map tiles: cache-first across Cairn's own tile buckets only (avoids
   // probing unrelated origin caches like sibling apps). Misses are written
-  // durably to TILES_CACHE via e.waitUntil so writes survive SW spindown and
-  // the page can skip redundant client-side cache.put().
+  // durably to TILES_CACHE via e.waitUntil with a bounded entry cap so
+  // runtime browsing cannot exhaust origin storage quota and writes survive
+  // SW spindown.
   if (TILE_HOSTS.has(url.hostname)) {
     let putPromise = null;
     const responsePromise = (async () => {
-      const cached =
-        (await caches.match(req, { cacheName: TILES_CACHE })) ||
-        (await caches.match(req, { cacheName: BASE_TILES_CACHE }));
+      const cached = await matchInCaches([TILES_CACHE, BASE_TILES_CACHE], req);
       if (cached) return cached;
       try {
         const res = await fetch(req);
         if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
           const clone = res.clone();
-          putPromise = caches.open(TILES_CACHE)
-            .then((c) => c.put(req, clone))
-            .catch(() => {});
+          putPromise = caches.open(TILES_CACHE).then(async (c) => {
+            await c.put(req, clone);
+            await trimRuntimeTiles(c);
+          }).catch(() => {});
         }
         return res;
       } catch {
@@ -215,19 +249,23 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // CDN vendor dependencies: cache-first scoped to persistent VENDOR_CACHE.
+  // CDN vendor dependencies: cache-first in Cairn's VENDOR_CACHE only, with
+  // SRI enforcement for pinned vendor assets and durable waitUntil writes.
   if (CDN_HOSTS.has(url.hostname)) {
     let putPromise = null;
     const responsePromise = (async () => {
-      const cached = await caches.match(req, { cacheName: VENDOR_CACHE });
+      const cache = await caches.open(VENDOR_CACHE);
+      const cached = await cache.match(req);
       if (cached) return cached;
       try {
-        const res = await fetch(req);
+        const integrity = VENDOR_INTEGRITY.get(req.url);
+        const fetchReq = integrity
+          ? new Request(req.url, { mode: 'cors', credentials: 'omit', integrity })
+          : req;
+        const res = await fetch(fetchReq);
         if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
           const clone = res.clone();
-          putPromise = caches.open(VENDOR_CACHE)
-            .then((c) => c.put(req, clone))
-            .catch(() => {});
+          putPromise = cache.put(req, clone).catch(() => {});
         }
         return res;
       } catch {
@@ -241,18 +279,15 @@ self.addEventListener('fetch', (e) => {
 
   // Same-origin app shell + static assets: cache-first scoped to RIDGE_CACHE
   // (with CACHE fallback) for ridge-trail.json, or CACHE for everything else.
-  // Navigations fall back to cached index.html when entirely offline so the
-  // app still boots.
+  // Navigations fall back to index.html from CACHE when entirely offline so
+  // the app still boots.
   const scopePrefix = new URL('./', self.location).pathname;
   if (url.origin === self.location.origin && url.pathname.startsWith(scopePrefix)) {
     const isRidgeJson = url.pathname === `${scopePrefix}ridge-trail.json`;
     const targetCache = isRidgeJson ? RIDGE_CACHE : CACHE;
     let putPromise = null;
     const responsePromise = (async () => {
-      const cached = isRidgeJson
-        ? ((await caches.match(req, { cacheName: RIDGE_CACHE })) ||
-           (await caches.match(req, { cacheName: CACHE })))
-        : (await caches.match(req, { cacheName: CACHE }));
+      const cached = await matchInCaches(isRidgeJson ? [RIDGE_CACHE, CACHE] : [CACHE], req);
       if (cached) return cached;
       try {
         const fetchReq = isRidgeJson ? new Request(req, { cache: 'reload' }) : req;
@@ -266,8 +301,9 @@ self.addEventListener('fetch', (e) => {
         return res;
       } catch {
         if (req.mode === 'navigate') {
-          return (await caches.match('./index.html', { cacheName: CACHE })) ||
-            new Response('', { status: 504 });
+          const shellCache = await caches.open(CACHE);
+          const fallback = await shellCache.match('./index.html');
+          if (fallback) return fallback;
         }
         return new Response('', { status: 504 });
       }

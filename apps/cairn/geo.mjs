@@ -22,6 +22,14 @@ export const COVERAGE_STEP_KM = 0.025;   // max sub-segment sample spacing (km) 
 export const RIDGE_TOTAL_KM = 820.8;     // nominal Bay Area Ridge Trail total length (km)
 export const BEAK_INSET = 12;            // popup corner beak inset (px)
 export const TILE_PREFETCH_ZOOMS = [10, 11, 12, 13, 14, 15];
+export const MAX_GPX_BYTES = 25 * 1024 * 1024;   // 25 MB GPX text size cap
+export const MAX_GPX_POINTS = 200_000;           // max trkpt/rtept count per GPX
+export const MIN_ELE_M = -500;                   // minimum plausible elevation (m)
+export const MAX_ELE_M = 10000;                  // maximum plausible elevation (m)
+export const MAX_PROBE_RADIUS = 16;              // max spatial grid bucket probe radius
+export const MAX_TILE_TARGETS = 20000;           // max total target tiles from computeTileTargetSet
+export const MAX_TILE_STEPS_PER_SEGMENT = 2000;  // max interpolation steps per track segment
+export const MAX_HIKE_SPAN_DEG = 5;              // max plausible hike bbox span (deg) for tile prefetch
 
 // ── 1. Distance & Basic Geo Helpers ──────────────────────────────────────────
 
@@ -224,7 +232,7 @@ export function trimTrailingVehicle(pts) {
 // ── 3. GPX Parser ────────────────────────────────────────────────────────────
 
 export function parseGPX(text, filename = '', domParser = null) {
-  if (typeof text !== 'string' || !text.trim()) return null;
+  if (typeof text !== 'string' || !text.trim() || text.length > MAX_GPX_BYTES) return null;
   const parser = domParser || (typeof globalThis.DOMParser === 'function' ? new globalThis.DOMParser() : null);
   if (!parser) throw new Error('DOMParser is required to parse GPX');
 
@@ -255,13 +263,15 @@ export function parseGPX(text, filename = '', domParser = null) {
 
   let pts = Array.from(xml.querySelectorAll?.('trkpt') || []);
   if (!pts.length) pts = Array.from(xml.querySelectorAll?.('rtept') || []);
-  if (!pts.length) return null;
+  if (!pts.length || pts.length > MAX_GPX_POINTS) return null;
 
   const rawCoords = pts.map((p) => {
     const rawLat = parseFloat(p.getAttribute('lat'));
     const rawLon = parseFloat(p.getAttribute('lon'));
     const rawEle = parseFloat(p.querySelector?.('ele')?.textContent);
-    const ele = Number.isFinite(rawEle) ? rawEle : 0;
+    const ele = Number.isFinite(rawEle)
+      ? Math.max(MIN_ELE_M, Math.min(MAX_ELE_M, rawEle))
+      : 0;
     const rawTime = p.querySelector?.('time')?.textContent;
     const parsedTime = rawTime ? new Date(rawTime).getTime() : NaN;
     const timeMs = Number.isFinite(parsedTime) ? parsedTime : null;
@@ -284,6 +294,10 @@ export function parseGPX(text, filename = '', domParser = null) {
   for (let i = 1; i < coords.length; i++) {
     const d = coords[i].ele - coords[i - 1].ele;
     if (d > 0) elevGain += d;
+  }
+
+  if (!Number.isFinite(distKm) || distKm < 0 || !Number.isFinite(elevGain) || elevGain < 0) {
+    return null;
   }
 
   return {
@@ -563,31 +577,34 @@ export function projectOntoRidge(p, maxDist, index, arcs = lastRidgeArcs) {
   if (!p || !index || !index.grid || !index.edges) return null;
   const pLat = p.lat;
   const pLon = p.lon;
+  if (!Number.isFinite(pLat) || !Number.isFinite(pLon)) return null;
+
   const latM = 111320;
-  const lonM = 111320 * Math.cos(pLat * Math.PI / 180);
+  const lonM = latM * Math.cos(pLat * Math.PI / 180);
 
   // Fast coarse bbox early-out (immediately skips grid probe for hikes outside the Bay Area)
   const bbox = index.bbox;
   if (bbox) {
-    const latPad = maxDist / latM + RIDGE_BUCKET;
-    if (pLat < bbox.minLat - latPad || pLat > bbox.maxLat + latPad) return null;
-    if (lonM > 1e-6) {
-      const lonPad = maxDist / lonM + RIDGE_BUCKET;
-      if (pLon < bbox.minLon - lonPad || pLon > bbox.maxLon + lonPad) return null;
-    }
+    const latMargin = maxDist / latM + RIDGE_BUCKET * 2;
+    if (pLat < bbox.minLat - latMargin || pLat > bbox.maxLat + latMargin) return null;
+    const cosRef = Math.max(Math.cos(Math.min(89, Math.max(Math.abs(bbox.minLat), Math.abs(bbox.maxLat))) * Math.PI / 180), 0.01);
+    const lonMargin = maxDist / (latM * cosRef) + RIDGE_BUCKET * 2;
+    if (pLon < bbox.minLon - lonMargin || pLon > bbox.maxLon + lonMargin) return null;
   } else if (index.edges.length === 0) {
     return null;
   }
 
+  const latMPerBucket = RIDGE_BUCKET * latM;
   const lonMPerBucket = RIDGE_BUCKET * lonM;
-  const r = Math.ceil(maxDist / Math.max(lonMPerBucket, 1)) + 1;
+  const rLat = Math.min(MAX_PROBE_RADIUS, Math.ceil(maxDist / Math.max(latMPerBucket, 1)) + 1);
+  const rLon = Math.min(MAX_PROBE_RADIUS, Math.ceil(maxDist / Math.max(lonMPerBucket, 1)) + 1);
   const bLat = Math.round(pLat / RIDGE_BUCKET);
   const bLon = Math.round(pLon / RIDGE_BUCKET);
 
-  let latLo = bLat - r;
-  let latHi = bLat + r;
-  let lonLo = bLon - r;
-  let lonHi = bLon + r;
+  let latLo = bLat - rLat;
+  let latHi = bLat + rLat;
+  let lonLo = bLon - rLon;
+  let lonHi = bLon + rLon;
 
   const hasBucketBounds = index.minBLat !== undefined && index.maxBLat >= index.minBLat;
   if (hasBucketBounds) {
@@ -981,13 +998,57 @@ export function smoothRuns(coords, flags, cum = null) {
 }
 
 export function matchHikeToRidge(coords, index, arcs = lastRidgeArcs, ridgeSegments = null) {
+  if (!Array.isArray(coords) || !coords.length) {
+    return {
+      projs: [],
+      matched: [],
+      runs: [],
+      stats: { anchors: 0, anchoredM: 0, grownM: 0, bridgedM: 0, spikes: 0, matchedM: 0, totalM: 0 },
+    };
+  }
   const segs = ridgeSegments
     ? normalizeSegments(ridgeSegments)
     : (index?.segments || arcs?._segments || lastRidgeSegments);
   const n = coords.length;
   const cum = new Float64Array(n);
+  let minLat = coords[0].lat, maxLat = coords[0].lat;
+  let minLon = coords[0].lon, maxLon = coords[0].lon;
   for (let i = 1; i < n; i++) {
     cum[i] = cum[i - 1] + distM(coords[i - 1], coords[i]);
+    const lat = coords[i].lat;
+    const lon = coords[i].lon;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+  }
+
+  const bbox = index?.bbox;
+  if (bbox) {
+    const latMargin = GROW_SNAP_M / 111320 + RIDGE_BUCKET * 2;
+    const cosRef = Math.max(Math.cos(Math.min(89, Math.max(Math.abs(bbox.minLat), Math.abs(bbox.maxLat))) * Math.PI / 180), 0.01);
+    const lonMargin = GROW_SNAP_M / (111320 * cosRef) + RIDGE_BUCKET * 2;
+    if (
+      maxLat < bbox.minLat - latMargin ||
+      minLat > bbox.maxLat + latMargin ||
+      maxLon < bbox.minLon - lonMargin ||
+      minLon > bbox.maxLon + lonMargin
+    ) {
+      return {
+        projs: new Array(coords.length).fill(null),
+        matched: new Array(coords.length).fill(false),
+        runs: [{ onRidge: false, start: 0, end: coords.length - 1 }],
+        stats: {
+          anchors: 0,
+          anchoredM: 0,
+          grownM: 0,
+          bridgedM: 0,
+          spikes: 0,
+          matchedM: 0,
+          totalM: cum[cum.length - 1] || 0,
+        },
+      };
+    }
   }
 
   const projTight = new Array(n);
@@ -2085,14 +2146,20 @@ export function deterministicHikeColor(id, colors) {
 
 // ── 6. Optimized Slippy Map Tile Math ────────────────────────────────────────
 
+const MAX_MERCATOR_LAT = 85.05112878;
+
 export function lonToX(lon, z) {
-  return Math.floor((lon + 180) / 360 * (1 << z));
+  const clamped = Math.max(-180, Math.min(180, lon));
+  const n = 1 << z;
+  return Math.max(0, Math.min(n - 1, Math.floor((clamped + 180) / 360 * n)));
 }
 export const lonToTileX = lonToX;
 
 export function latToY(lat, z) {
-  const r = lat * Math.PI / 180;
-  return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * (1 << z));
+  const clamped = Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, lat));
+  const r = clamped * Math.PI / 180;
+  const n = 1 << z;
+  return Math.max(0, Math.min(n - 1, Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n)));
 }
 export const latToTileY = latToY;
 
@@ -2114,19 +2181,26 @@ export function sampleSegmentTiles(points, z, stepMOrOut = null, maybeOut = null
   const tileSet = (stepMOrOut instanceof Set ? stepMOrOut : maybeOut) || new Set();
   if (!Array.isArray(points) || !points.length) return tileSet;
 
-  const getLat = (pt) => (Array.isArray(pt) ? pt[0] : pt.lat);
-  const getLon = (pt) => (Array.isArray(pt) ? pt[1] : pt.lon);
-  const add = (lat, lon) => tileSet.add(`${z}/${lonToX(lon, z)}/${latToY(lat, z)}`);
+  const getLat = (pt) => (Array.isArray(pt) ? pt[0] : pt?.lat);
+  const getLon = (pt) => (Array.isArray(pt) ? pt[1] : pt?.lon);
+  const add = (lat, lon) => {
+    if (tileSet.size >= MAX_TILE_TARGETS) return;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    tileSet.add(`${z}/${lonToX(lon, z)}/${latToY(lat, z)}`);
+  };
 
   add(getLat(points[0]), getLon(points[0]));
   for (let i = 1; i < points.length; i++) {
+    if (tileSet.size >= MAX_TILE_TARGETS) break;
     const aLat = getLat(points[i - 1]);
     const aLon = getLon(points[i - 1]);
     const bLat = getLat(points[i]);
     const bLon = getLon(points[i]);
+    if (!Number.isFinite(aLat) || !Number.isFinite(aLon) || !Number.isFinite(bLat) || !Number.isFinite(bLon)) continue;
     const dM = metersBetween(aLat, aLon, bLat, bLon);
-    const steps = Math.max(1, Math.ceil(dM / stepM));
+    const steps = Math.min(MAX_TILE_STEPS_PER_SEGMENT, Math.max(1, Math.ceil(dM / stepM)));
     for (let s = 1; s <= steps; s++) {
+      if (tileSet.size >= MAX_TILE_TARGETS) break;
       const t = s / steps;
       add(aLat + (bLat - aLat) * t, aLon + (bLon - aLon) * t);
     }
@@ -2138,28 +2212,59 @@ export const sampleSegmentToTiles = sampleSegmentTiles;
 const ridgeTileZ15Cache = new WeakMap();
 const hikeTileZ15Cache = new WeakMap();
 
-function sampleSegmentZ15Packed(points, stepM, z15Set) {
-  if (!Array.isArray(points) || !points.length) return;
+function isPlausibleTrackForTiles(points) {
+  if (!Array.isArray(points) || !points.length) return false;
+  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    const lat = Array.isArray(pt) ? pt[0] : pt?.lat;
+    const lon = Array.isArray(pt) ? pt[1] : pt?.lon;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (Math.abs(lat) > MAX_MERCATOR_LAT || Math.abs(lon) > 180) return false;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+    if (maxLat - minLat > MAX_HIKE_SPAN_DEG || maxLon - minLon > MAX_HIKE_SPAN_DEG) {
+      return false;
+    }
+  }
+  return minLat <= maxLat;
+}
+
+function sampleSegmentZ15Packed(points, stepM, z15Set, maxTargets = MAX_TILE_TARGETS) {
+  if (!Array.isArray(points) || !points.length || z15Set.size >= maxTargets) return;
   const maxZ = 15;
   const latM = 111320;
   // If |dLat| <= halfStepDeg and |dLon| <= halfStepDeg, then dM <= sqrt(2) * (stepM/2) < stepM,
   // guaranteeing steps === 1 without calling Math.cos/Math.hypot.
   const halfStepDeg = (stepM * 0.5) / latM;
-  const isArr = Array.isArray(points[0]);
+  const getLat = (pt) => (Array.isArray(pt) ? pt[0] : pt?.lat);
+  const getLon = (pt) => (Array.isArray(pt) ? pt[1] : pt?.lon);
   const add = (lat, lon) => {
+    if (z15Set.size >= maxTargets) return;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     const x = lonToX(lon, maxZ);
     const y = latToY(lat, maxZ);
     z15Set.add(((x & 0xFFFF) << 16) | (y & 0xFFFF));
   };
 
-  let aLat = isArr ? points[0][0] : points[0].lat;
-  let aLon = isArr ? points[0][1] : points[0].lon;
+  let aLat = getLat(points[0]);
+  let aLon = getLon(points[0]);
   add(aLat, aLon);
 
   for (let i = 1; i < points.length; i++) {
+    if (z15Set.size >= maxTargets) break;
     const pt = points[i];
-    const bLat = isArr ? pt[0] : pt.lat;
-    const bLon = isArr ? pt[1] : pt.lon;
+    const bLat = getLat(pt);
+    const bLon = getLon(pt);
+    if (!Number.isFinite(bLat) || !Number.isFinite(bLon)) continue;
+    if (!Number.isFinite(aLat) || !Number.isFinite(aLon)) {
+      add(bLat, bLon);
+      aLat = bLat;
+      aLon = bLon;
+      continue;
+    }
     const dLat = bLat - aLat;
     const dLon = bLon - aLon;
     if (Math.abs(dLat) <= halfStepDeg && Math.abs(dLon) <= halfStepDeg) {
@@ -2167,8 +2272,9 @@ function sampleSegmentZ15Packed(points, stepM, z15Set) {
     } else {
       const lonM = latM * Math.cos(aLat * Math.PI / 180);
       const dM = Math.hypot(dLat * latM, dLon * lonM);
-      const steps = Math.max(1, Math.ceil(dM / stepM));
+      const steps = Math.min(MAX_TILE_STEPS_PER_SEGMENT, Math.max(1, Math.ceil(dM / stepM)));
       for (let s = 1; s <= steps; s++) {
+        if (z15Set.size >= maxTargets) break;
         const t = s / steps;
         add(aLat + dLat * t, aLon + dLon * t);
       }
@@ -2178,7 +2284,10 @@ function sampleSegmentZ15Packed(points, stepM, z15Set) {
   }
 }
 
-export function computeTileTargetSet(ridgeStatic = null, hikes = [], tileUrlFn = null) {
+export function computeTileTargetSet(ridgeStatic = null, hikes = [], tileUrlFn = null, maxTargets = MAX_TILE_TARGETS) {
+  const cap = (typeof maxTargets === 'number' && Number.isFinite(maxTargets) && maxTargets > 0)
+    ? Math.floor(maxTargets)
+    : MAX_TILE_TARGETS;
   const maxZ = 15;
   const stepM = tileWidthM(maxZ) / 4;
   let z15Set;
@@ -2188,27 +2297,35 @@ export function computeTileTargetSet(ridgeStatic = null, hikes = [], tileUrlFn =
     if (!cachedRidge) {
       cachedRidge = new Set();
       for (let i = 0; i < ridgeStatic.length; i++) {
-        sampleSegmentZ15Packed(ridgeStatic[i], stepM, cachedRidge);
+        sampleSegmentZ15Packed(ridgeStatic[i], stepM, cachedRidge, MAX_TILE_TARGETS);
       }
       ridgeTileZ15Cache.set(ridgeStatic, cachedRidge);
     }
-    z15Set = new Set(cachedRidge);
+    z15Set = new Set();
+    for (const packed of cachedRidge) {
+      if (z15Set.size >= cap) break;
+      z15Set.add(packed);
+    }
   } else {
     z15Set = new Set();
   }
 
   if (Array.isArray(hikes)) {
     for (let i = 0; i < hikes.length; i++) {
+      if (z15Set.size >= cap) break;
       const h = hikes[i];
       const pts = Array.isArray(h) ? h : (h?.coords || []);
-      if (!pts.length) continue;
+      if (!pts.length || !isPlausibleTrackForTiles(pts)) continue;
       let cachedHike = hikeTileZ15Cache.get(pts);
       if (!cachedHike) {
         cachedHike = new Set();
-        sampleSegmentZ15Packed(pts, stepM, cachedHike);
+        sampleSegmentZ15Packed(pts, stepM, cachedHike, MAX_TILE_TARGETS);
         hikeTileZ15Cache.set(pts, cachedHike);
       }
-      for (const packed of cachedHike) z15Set.add(packed);
+      for (const packed of cachedHike) {
+        if (z15Set.size >= cap) break;
+        z15Set.add(packed);
+      }
     }
   }
 
@@ -2216,6 +2333,7 @@ export function computeTileTargetSet(ridgeStatic = null, hikes = [], tileUrlFn =
   const useUrlFn = typeof tileUrlFn === 'function';
 
   for (const z of TILE_PREFETCH_ZOOMS) {
+    if (expanded.size >= cap) break;
     const shift = maxZ - z;
     let baseZ;
     if (shift === 0) {
@@ -2231,6 +2349,7 @@ export function computeTileTargetSet(ridgeStatic = null, hikes = [], tileUrlFn =
 
     const max = (1 << z) - 1;
     for (const packed of baseZ) {
+      if (expanded.size >= cap) break;
       const x = packed >>> 16;
       const y = packed & 0xFFFF;
       for (let dx = -1; dx <= 1; dx++) {
@@ -2240,7 +2359,9 @@ export function computeTileTargetSet(ridgeStatic = null, hikes = [], tileUrlFn =
           const ny = y + dy;
           if (ny < 0 || ny > max) continue;
           expanded.add(useUrlFn ? tileUrlFn(z, nx, ny) : `${z}/${nx}/${ny}`);
+          if (expanded.size >= cap) break;
         }
+        if (expanded.size >= cap) break;
       }
     }
   }

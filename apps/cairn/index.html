@@ -7,6 +7,8 @@
 <meta name="mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="referrer" content="strict-origin"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://server.arcgisonline.com https://services.arcgisonline.com; connect-src 'self' https://api.github.com https://server.arcgisonline.com https://services.arcgisonline.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'"/>
 <title>Cairn</title>
 <link rel="manifest" href="manifest.json"/>
 <link rel="icon" href="icon-192.png" type="image/png"/>
@@ -20,9 +22,9 @@
      keeps them off the parser's critical path; the inline module scripts
      below are deferred too and run after them in document order.
      Chart.js is lazy-loaded on first elevation chart open (still precached
-     in VENDOR_CACHE by sw.js for offline use). -->
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" crossorigin="anonymous"/>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" crossorigin="anonymous" defer></script>
+     in VENDOR_CACHE by sw.js and SRI-verified in loadChartJs). -->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha384-c6Rcwz4e4CITMbu/NBmnNS8yN2sC3cUElMEMfP3vqqKFp7GOYaaBBCqmaWBjmkjb" crossorigin="anonymous"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha384-NElt3Op+9NBMCYaef5HxeJmU4Xeard/Lku8ek6hoPTvYkQPh3zLIrJP7KiRocsxO" crossorigin="anonymous" defer></script>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700&family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet"/>
 <style>
   :root {
@@ -652,8 +654,9 @@
         <div class="settings-section-title">GitHub Sync</div>
         <div class="settings-card">
           <div class="settings-hint">
-            Sync your hikes to a private GitHub repository. Create a repo named <strong>personal-data</strong> and a Personal Access Token with <strong>repo</strong> scope at
-            <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">github.com/settings/tokens</a>.
+            Sync your hikes to a private GitHub repository. Create a private repo named <strong>personal-data</strong> and a
+            <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">fine-grained Personal Access Token</a>
+            scoped solely to <strong>personal-data</strong> with <strong>Contents: Read and write</strong> permission.
           </div>
           <form onsubmit="event.preventDefault(); saveGitHubSettings();">
             <div class="field-group">
@@ -666,7 +669,7 @@
             </div>
             <div class="field-group">
               <label class="field-label" for="gh-token">Personal Access Token</label>
-              <input class="text-input" id="gh-token" type="password" placeholder="ghp_…" autocomplete="current-password" autocorrect="off" autocapitalize="off" spellcheck="false" name="password"/>
+              <input class="text-input" id="gh-token" type="password" placeholder="github_pat_…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="gh-pat"/>
             </div>
             <button type="submit" class="btn-primary">Save &amp; Test Connection</button>
             <div id="gh-status-row" style="display:none;margin-top:10px;">
@@ -732,6 +735,11 @@
 
 <script type="module">
 import {
+  isValidEntityId,
+  isValidPackedPoints,
+  validateOp,
+  validateSnapshot,
+  isMonotonicSnapshot,
   packPoints,
   unpackPoints,
   readSnapshotPoints,
@@ -762,6 +770,7 @@ import {
   distM,
   trimTrailingVehicle,
   parseGPX,
+  MAX_GPX_BYTES,
   getClearestQuadrant,
   computeDynamicOffset,
   getQuadrantPopupOptions,
@@ -853,7 +862,7 @@ const APP_NAME = 'cairn';
 // Bumped on every UI change that also bumps sw.js CACHE. Rendered on the
 // settings page alongside the active SW's CACHE (when they diverge),
 // which is the tell for "the SW is serving stale HTML on this device".
-const APP_VERSION = 'cairn-v47';
+const APP_VERSION = 'cairn-v48';
 const OPS_KEY = 'cairn_ops';
 const DEVICE_ID_KEY = 'cairn_device_id';
 const SETTINGS_KEY = 'cairn_gh_settings';
@@ -1051,14 +1060,15 @@ function indexHikeSearch(h) {
 function loadOps() {
   try {
     const raw = localStorage.getItem(OPS_KEY);
-    ops = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(ops)) ops = [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    ops = Array.isArray(parsed) ? parsed.map(o => validateOp(o)).filter(Boolean) : [];
   } catch { ops = []; }
 }
 function loadSnapshot() {
   try {
     const raw = localStorage.getItem(SNAPSHOT_KEY);
-    snapshot = raw ? JSON.parse(raw) : null;
+    const parsed = raw ? JSON.parse(raw) : null;
+    snapshot = parsed ? validateSnapshot(parsed) : null;
   } catch { snapshot = null; }
 }
 async function saveSnapshotToStorage(snap) {
@@ -1216,7 +1226,7 @@ function hasHike(hikeId) {
 const isNarrowViewportInit = window.matchMedia('(max-width: 899px)').matches;
 const map = L.map('map', { zoomControl: false }).setView([37.7, -122.2], 9);
 const baseTileLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
-  attribution: 'Tiles &copy; <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> &mdash; Esri, USGS, GIS Community',
+  attribution: 'Tiles &copy; <a href="https://www.esri.com" target="_blank" rel="noopener noreferrer">Esri</a> &mdash; Esri, USGS, GIS Community',
   maxZoom: 19,
   maxNativeZoom: navigator.onLine ? 19 : 15,
   crossOrigin: true,
@@ -1254,12 +1264,13 @@ function fitAllHikesWithOptions(opts) {
     } else {
       for (let j = 0; j < pts.length; j++) {
         const c = pts[j];
+        if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lon)) continue;
         if (c.lat < minLat) minLat = c.lat;
         if (c.lat > maxLat) maxLat = c.lat;
         if (c.lon < minLon) minLon = c.lon;
         if (c.lon > maxLon) maxLon = c.lon;
+        hasPoints = true;
       }
-      hasPoints = true;
     }
   }
   if (hasPoints) map.fitBounds([[minLat, minLon], [maxLat, maxLon]], opts);
@@ -2013,8 +2024,8 @@ function renderChip() {
     chip.classList.remove('visible', 'expanded');
     return;
   }
-  const dk = hikes.reduce((s,h)=>s+h.distKm, 0);
-  const em = hikes.reduce((s,h)=>s+h.elevGain, 0);
+  const dk = hikes.reduce((s,h)=>s+(Number.isFinite(h.distKm) ? h.distKm : 0), 0);
+  const em = hikes.reduce((s,h)=>s+(Number.isFinite(h.elevGain) ? h.elevGain : 0), 0);
   const distStr = rawDist(dk).toFixed(1) + ' ' + distUnit();
   const elevStrLong = intFmt.format(Math.round(rawElev(em))) + ' ' + elevUnit();
   // Collapsed uses a K-suffix (thousands) to stay one-line-wide on mobile;
@@ -2249,6 +2260,17 @@ function syncHikeMapLayers(h, deferSelectionZOrder = false) {
   }
 
   const lod = getTrackLOD(pts);
+  if (!lod || !lod.fullLL || !lod.fullLL.length) {
+    if (existing) {
+      removeHikeBundle(existing);
+      hikeLayerMap.delete(h.id);
+    }
+    h.lines = [];
+    h.startMarker = null;
+    h.endMarker = null;
+    h.layer = null;
+    return;
+  }
 
   // If track geometry is unchanged and only shading/color changed, preserve
   // hitLine and start/end markers and rebuild only visibleLines.
@@ -2645,8 +2667,12 @@ function renderAll() {
   const ridgeReady = ridgeVisible && ensureRidgeData();
   for (let i = 0; i < hikes.length; i++) {
     const h = hikes[i];
-    syncHikeMapLayers(h, true);
-    if (ridgeReady && h.coords?.length && !ridgeRunsCache.has(h.id)) needsClassification = true;
+    try {
+      syncHikeMapLayers(h, true);
+      if (ridgeReady && h.coords?.length && !ridgeRunsCache.has(h.id)) needsClassification = true;
+    } catch (err) {
+      console.warn('cairn: quarantined corrupt hike during render', h?.id, err);
+    }
   }
 
   if (selectedHikeId && !live.has(selectedHikeId)) {
@@ -2693,12 +2719,12 @@ function popupHTML(h,i){
   </div>
   ${notesHtml}
   <div class="popup-actions">
-    <button class="popup-elev-btn" onclick="event.stopPropagation(); showElev('${eid}')">↗ Elevation</button>
-    <button class="popup-edit-btn" onclick="event.stopPropagation(); editHike('${eid}')" title="Edit hike" aria-label="Edit hike">✎ Edit</button>
-    <button class="popup-del-btn" onclick="event.stopPropagation(); deleteHike('${eid}')" title="Delete hike" aria-label="Delete hike">🗑</button>
+    <button type="button" class="popup-elev-btn" data-action="show-elev" data-id="${eid}">↗ Elevation</button>
+    <button type="button" class="popup-edit-btn" data-action="edit-hike" data-id="${eid}" title="Edit hike" aria-label="Edit hike">✎ Edit</button>
+    <button type="button" class="popup-del-btn" data-action="delete-hike" data-id="${eid}" title="Delete hike" aria-label="Delete hike">🗑</button>
   </div>
   <div class="popup-actions tight">
-    <button class="popup-snap-btn${h.snapped ? ' on' : ''}" onclick="event.stopPropagation(); toggleSnap('${eid}')"
+    <button type="button" class="popup-snap-btn${h.snapped ? ' on' : ''}" data-action="toggle-snap" data-id="${eid}"
       aria-pressed="${h.snapped ? 'true' : 'false'}">${h.snapped ? '✓ Snapped to trail' : '⇥ Snap to trail'}</button>
   </div>
   <div class="popup-snap-note">${snapNote(h)}</div>`;
@@ -2709,7 +2735,7 @@ function editHike(idOrIdx) {
   const h = hikes[i];
   if (!h || !hikePopup || !map.hasLayer(hikePopup)) return;
   const eid = esc(h.id);
-  const formHtml = `<form class="popup-edit-form" onsubmit="event.preventDefault(); event.stopPropagation(); saveHikeEdit('${eid}')">
+  const formHtml = `<form class="popup-edit-form" data-id="${eid}">
     <label>Name
       <input type="text" id="popup-edit-name" value="${esc(h.name)}" maxlength="200" aria-label="Hike name"/>
     </label>
@@ -2720,8 +2746,8 @@ function editHike(idOrIdx) {
       <textarea id="popup-edit-notes" rows="3" maxlength="4000" placeholder="Trail conditions, highlights…" aria-label="Notes">${esc(h.notes || '')}</textarea>
     </label>
     <div class="popup-actions">
-      <button type="submit" class="popup-save-btn" onclick="event.stopPropagation()">Save</button>
-      <button type="button" class="popup-cancel-btn" onclick="event.stopPropagation(); cancelHikeEdit('${eid}')">Cancel</button>
+      <button type="submit" class="popup-save-btn">Save</button>
+      <button type="button" class="popup-cancel-btn" data-action="cancel-edit" data-id="${eid}">Cancel</button>
     </div>
   </form>`;
   hikePopup.setContent(formHtml);
@@ -3253,9 +3279,9 @@ function updateSidebar(){
     const h = hikes[i];
     idxById.set(h.id, i);
     if (q) {
-      const searchText = h._searchText !== undefined
+      const searchText = typeof h._searchText === 'string'
         ? h._searchText
-        : ((h.name || '') + '\0' + (h.notes || '')).toLowerCase();
+        : (String(h.name || '') + '\0' + String(h.notes || '')).toLowerCase();
       if (!searchText.includes(q)) continue;
     }
     if (ridgeFilterOn) {
@@ -3325,6 +3351,7 @@ narrowMql.addEventListener('change', e => {
 
 // ── elevation profile (lazy Chart.js + reused chart instance) ─────
 const CHART_JS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
+const CHART_JS_INTEGRITY = 'sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD';
 let chartJsPromise = null;
 function loadChartJs() {
   if (typeof window.Chart !== 'undefined') return Promise.resolve(window.Chart);
@@ -3332,6 +3359,7 @@ function loadChartJs() {
     chartJsPromise = new Promise((resolve, reject) => {
       const s = document.createElement('script');
       s.src = CHART_JS_URL;
+      s.integrity = CHART_JS_INTEGRITY;
       s.crossOrigin = 'anonymous';
       s.onload = () => resolve(window.Chart);
       s.onerror = (err) => {
@@ -3618,9 +3646,9 @@ function showCoordPopup(latlng) {
   }).addTo(map);
 
   const html = `<div class="coord-pill">` +
-    `<span class="coord-pill-text">${coordText}</span>` +
-    `<button type="button" class="coord-pill-copy" onclick="copyCoord('${coordText}', this)" title="Copy coordinates" aria-label="Copy coordinates">Copy</button>` +
-    `<a href="${gmapsUrl}" target="_blank" rel="noopener" class="coord-pill-link" title="Open in Google Maps">` +
+    `<span class="coord-pill-text">${esc(coordText)}</span>` +
+    `<button type="button" class="coord-pill-copy" data-action="copy-coord" data-coord="${esc(coordText)}" title="Copy coordinates" aria-label="Copy coordinates">Copy</button>` +
+    `<a href="${esc(gmapsUrl)}" target="_blank" rel="noopener noreferrer" class="coord-pill-link" title="Open in Google Maps">` +
       `<span>Google Maps</span>` +
       `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>` +
     `</a>` +
@@ -4042,6 +4070,9 @@ function showUndoToast(message, onUndo){
 
 // ── file loading (batched with rAF yields & Set dedup) ────────────
 function readFileText(f) {
+  if (!f || (typeof f.size === 'number' && f.size > MAX_GPX_BYTES)) {
+    return Promise.resolve('');
+  }
   if (typeof f.text === 'function') {
     return f.text().catch(() => '');
   }
@@ -4168,6 +4199,48 @@ document.addEventListener('keydown',e=>{
   if($('elev-panel').classList.contains('open')){closeElev();}
 });
 
+// Delegated listeners for dynamically rendered hike list items and map popups
+// (avoids interpolating synced entity IDs or coordinates into inline JS strings).
+(function wireDelegatedActions() {
+  const listEl = $('hike-list');
+  if (listEl) {
+    listEl.addEventListener('click', (e) => {
+      const item = e.target.closest('.hike-item[data-id]');
+      if (item) focusHike(item.dataset.id);
+    });
+    listEl.addEventListener('keydown', (e) => {
+      const item = e.target.closest('.hike-item[data-id]');
+      if (item) handleHikeItemKey(e, item.dataset.id);
+    });
+  }
+  const mapEl = $('map');
+  if (mapEl) {
+    mapEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      e.stopPropagation();
+      const action = btn.dataset.action;
+      const id = btn.dataset.id;
+      switch (action) {
+        case 'show-elev': showElev(id); break;
+        case 'edit-hike': editHike(id); break;
+        case 'delete-hike': deleteHike(id); break;
+        case 'toggle-snap': toggleSnap(id); break;
+        case 'cancel-edit': cancelHikeEdit(id); break;
+        case 'copy-coord': copyCoord(btn.dataset.coord || '', btn); break;
+        default: break;
+      }
+    });
+    mapEl.addEventListener('submit', (e) => {
+      const form = e.target.closest('form.popup-edit-form[data-id]');
+      if (!form) return;
+      e.preventDefault();
+      e.stopPropagation();
+      saveHikeEdit(form.dataset.id);
+    });
+  }
+})();
+
 // Delegated click & keyboard handlers for Ridge Trail section cards (no inline handlers).
 (function wireRidgeListEvents() {
   const list = $('ridge-list');
@@ -4293,95 +4366,19 @@ document.addEventListener('keydown',e=>{
   });
 })();
 
-// ── boot ──────────────────────────────────────────────────────────
-setUnits(localStorage.getItem(UNITS_KEY) === 'metric' ? 'metric' : 'imperial');
-$('ridge-checkbox').checked = ridgeInitial;
-ensureDeviceId();
-async function bootInit() {
-  try {
-    const loaded = await cairnStorage.loadInitialState({
-      legacyStorage: localStorage,
-      snapshotKey: SNAPSHOT_KEY,
-      opsKey: OPS_KEY,
-      emptySnapshot: () => null,
-    });
-    snapshot = loaded.snapshot || null;
-    if (snapshot) snapshotRev++;
-    ops = Array.isArray(loaded.ops) ? loaded.ops : [];
-    blobMap.clear();
-    if (loaded.blobs instanceof Map) {
-      for (const [ref, packed] of loaded.blobs.entries()) {
-        blobMap.set(ref, packed);
-      }
-    }
-  } catch (e) {
-    console.warn('IDB init failed, falling back to localStorage:', e);
-    loadSnapshot();
-    loadOps();
-  }
-  // Snapshot already absorbs any op with ts <= lastCompactedTs whose outcome
-  // matches. Drop those from the tail eagerly so they don't get re-persisted.
-  if (snapshot) {
-    const before = ops.length;
-    ops = ops.filter(op => !isOpCoveredBySnapshot(op, snapshot));
-    if (ops.length !== before) saveOps();
-  }
-  materializeInto(hikes);
-  bootHydrated = true;
-  markSyncStateApplied();
-  // If ridge-trail.json already resolved from SW cache during IDB boot, hydrate
-  // persistent ridgeCache BEFORE initial renderAll() so snapped hikes never run
-  // synchronous matchHikeToRidge() on the main thread.
-  if (ensureRidgeData()) {
-    await loadRidgeCacheForCurrentData();
-  }
-  if (hikes.length) {
-    $('drop-zone').classList.add('hidden');
-    // Single boot render with uniform lines + non-animated fit (no double teardown flash).
-    renderAll();
-    fitAllHikesWithOptions({ padding: [40, 40], animate: false });
-  }
-  if (ridgeInitial || hikes.some(h => h.snapped)) {
-    loadRidgeStatic().then(async (paths) => {
-      if (!paths?.length) return;
-      await loadRidgeCacheForCurrentData();
-      const cb = $('ridge-checkbox');
-      const wantRidge = cb ? cb.checked : (localStorage.getItem(RIDGE_KEY) !== '0');
-      if (wantRidge) {
-        ridgeVisible = true;
-        if (hikes.length) {
-          const hasUnclassified = hikes.some(h => h.coords?.length && !ridgeRunsCache.has(h.id));
-          if (!hasUnclassified) {
-            recomputeCoverage();
-          }
-          if (!ridgeLayer) buildRidgeLayer({ deferCoverage: hasUnclassified });
-          else if (!map.hasLayer(ridgeLayer)) ridgeLayer.addTo(map);
-          updateRidgeLayerViewport(true);
-          scheduleRidgeClassification();
-        } else {
-          recomputeCoverage();
-          if (!ridgeLayer) buildRidgeLayer();
-          else if (!map.hasLayer(ridgeLayer)) ridgeLayer.addTo(map);
-          updateRidgeLayerViewport(true);
-        }
-      } else {
-        renderAll();
-      }
-    });
-  }
-  refreshTileStatus(false);
-  tilePrefetchSchedule();
-}
-const ready = bootInit();
+let ready = Promise.resolve();
 
 // Re-render after the sync module pulls remote ops and merges them in.
 // Snapshot-covered ops get filtered out here so the tail stays minimal.
 // No-op guard skips saveOps/materializeInto/renderAll/tilePrefetchSchedule when
 // (snapshotSha/rev, filtered op IDs) match the last applied state.
 function onOpsMerged(mergedOps) {
+  const validMerged = Array.isArray(mergedOps)
+    ? mergedOps.map(o => validateOp(o)).filter(Boolean)
+    : [];
   const filteredOps = snapshot
-    ? mergedOps.filter(op => !isOpCoveredBySnapshot(op, snapshot))
-    : mergedOps.slice();
+    ? validMerged.filter(op => !isOpCoveredBySnapshot(op, snapshot))
+    : validMerged;
   const sig = computeSyncStateSig(snapshot, filteredOps);
   if (sig === lastAppliedSyncSig) {
     return;
@@ -4390,15 +4387,19 @@ function onOpsMerged(mergedOps) {
   ops = filteredOps;
   lastAppliedSyncSig = sig;
   saveOps();
-  materializeInto(hikes);
-  if (hikes.length) $('drop-zone').classList.add('hidden');
-  renderAll();
-  syncEmptyState();
-  // First-open-on-a-new-device case: we arrived with no hikes, the pull
-  // brought some in — zoom the map to show them, otherwise the user sees
-  // the default SF Bay view and has to pan to find what synced.
-  if (!hadHikes && hikes.length) {
-    fitAllHikes();
+  try {
+    materializeInto(hikes);
+    if (hikes.length) $('drop-zone').classList.add('hidden');
+    renderAll();
+    syncEmptyState();
+    // First-open-on-a-new-device case: we arrived with no hikes, the pull
+    // brought some in — zoom the map to show them, otherwise the user sees
+    // the default SF Bay view and has to pan to find what synced.
+    if (!hadHikes && hikes.length) {
+      fitAllHikes();
+    }
+  } catch (err) {
+    console.warn('cairn: failed to materialize/render merged ops', err);
   }
   // Remote ops can introduce hikes from other devices — re-schedule the
   // prefetch so their tiles get queued up too.
@@ -4414,19 +4415,20 @@ function getDeviceOps() {
   // still lands in this device's file on GitHub even though only the last one
   // can affect replay.
   return collapseOwnUpdates(ops.filter(op =>
-    op.deviceId === deviceId && !isOpCoveredBySnapshot(op, snapshot)
+    op && op.deviceId === deviceId && !isOpCoveredBySnapshot(op, snapshot)
   ), deviceId);
 }
 
-// ── State bridge to the sync-glue module block ────────────────────
-// Two <script type="module"> blocks coexist in this file: this one owns the
-// data layer and UI, and the sync-glue block below owns GitHub IO and the
-// compaction loop. They share state via this object (not via closure,
-// because modules have separate scopes).
+// ── State bridge & window bindings (registered BEFORE data-dependent boot) ──
+// Registering window.cairnState and all UI handlers before loading/rendering
+// persisted hike data ensures Settings, Disconnect GitHub, Clear, and Sync
+// remain operational even if localStorage contains corrupt entries.
+ensureDeviceId();
+
 window.cairnState = {
   get DEVICE_ID() { return deviceId; },
   APP_VERSION,
-  ready,
+  get ready() { return ready; },
   blobMap,
   saveBlobs,
   get ensureBlobsLoaded() { return ensureBlobsLoadedFn; },
@@ -4447,6 +4449,10 @@ window.cairnState = {
   markSyncStateApplied,
   isOpCoveredBySnapshot,
   absorbIntoSnapshot,
+  validateOp,
+  validateSnapshot,
+  isMonotonicSnapshot,
+  isValidPackedPoints,
   findMissingBlobRefs,
   collectBlobsToExternalize,
   syncEmptyState,
@@ -4455,8 +4461,9 @@ window.cairnState = {
   dropZoneHide: () => $('drop-zone').classList.add('hidden'),
 };
 
-// onclick handlers in the HTML need these as globals; module scope doesn't
-// leak top-level declarations onto window the way a classic <script> does.
+// Static HTML handlers and sync/test bridges need these as globals; module
+// scope doesn't leak top-level declarations onto window the way a classic
+// <script> does.
 window.setUnits = setUnits;
 window.toggleRidgeTrail = toggleRidgeTrail;
 window.loadRidgeStatic = loadRidgeStatic;
@@ -4514,6 +4521,98 @@ window.handleActionKey = handleActionKey;
 window.handleHikeItemKey = handleHikeItemKey;
 window.expandStatsChip = expandStatsChip;
 window.copyCoord = copyCoord;
+
+// ── boot ──────────────────────────────────────────────────────────
+setUnits(localStorage.getItem(UNITS_KEY) === 'metric' ? 'metric' : 'imperial');
+$('ridge-checkbox').checked = ridgeInitial;
+async function bootInit() {
+  try {
+    const loaded = await cairnStorage.loadInitialState({
+      legacyStorage: localStorage,
+      snapshotKey: SNAPSHOT_KEY,
+      opsKey: OPS_KEY,
+      emptySnapshot: () => null,
+    });
+    snapshot = loaded.snapshot ? validateSnapshot(loaded.snapshot) : null;
+    if (snapshot) snapshotRev++;
+    ops = Array.isArray(loaded.ops) ? loaded.ops.map(o => validateOp(o)).filter(Boolean) : [];
+    blobMap.clear();
+    if (loaded.blobs instanceof Map) {
+      for (const [ref, packed] of loaded.blobs.entries()) {
+        if (isValidEntityId(ref) && isValidPackedPoints(packed)) {
+          blobMap.set(ref, packed);
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('IDB init failed, falling back to localStorage:', e);
+    loadSnapshot();
+    loadOps();
+  }
+  try {
+    // Snapshot already absorbs any op with ts <= lastCompactedTs whose outcome
+    // matches. Drop those from the tail eagerly so they don't get re-persisted.
+    if (snapshot) {
+      const before = ops.length;
+      ops = ops.filter(op => !isOpCoveredBySnapshot(op, snapshot));
+      if (ops.length !== before) saveOps();
+    }
+    materializeInto(hikes);
+    bootHydrated = true;
+    markSyncStateApplied();
+    // If ridge-trail.json already resolved from SW cache during IDB boot, hydrate
+    // persistent ridgeCache BEFORE initial renderAll() so snapped hikes never run
+    // synchronous matchHikeToRidge() on the main thread.
+    if (ensureRidgeData()) {
+      await loadRidgeCacheForCurrentData();
+    }
+    if (hikes.length) {
+      $('drop-zone').classList.add('hidden');
+      // Single boot render with uniform lines + non-animated fit (no double teardown flash).
+      renderAll();
+      fitAllHikesWithOptions({ padding: [40, 40], animate: false });
+    }
+  } catch (err) {
+    bootHydrated = true;
+    console.error('cairn: boot materialization/render failed; continuing with safe UI', err);
+  }
+  if (ridgeInitial || hikes.some(h => h.snapped)) {
+    loadRidgeStatic().then(async (paths) => {
+      if (!paths?.length) return;
+      try {
+        await loadRidgeCacheForCurrentData();
+        const cb = $('ridge-checkbox');
+        const wantRidge = cb ? cb.checked : (localStorage.getItem(RIDGE_KEY) !== '0');
+        if (wantRidge) {
+          ridgeVisible = true;
+          if (hikes.length) {
+            const hasUnclassified = hikes.some(h => h.coords?.length && !ridgeRunsCache.has(h.id));
+            if (!hasUnclassified) {
+              recomputeCoverage();
+            }
+            if (!ridgeLayer) buildRidgeLayer({ deferCoverage: hasUnclassified });
+            else if (!map.hasLayer(ridgeLayer)) ridgeLayer.addTo(map);
+            updateRidgeLayerViewport(true);
+            scheduleRidgeClassification();
+          } else {
+            recomputeCoverage();
+            if (!ridgeLayer) buildRidgeLayer();
+            else if (!map.hasLayer(ridgeLayer)) ridgeLayer.addTo(map);
+            updateRidgeLayerViewport(true);
+          }
+        } else {
+          renderAll();
+        }
+      } catch (err) {
+        console.warn('cairn: ridge overlay render failed', err);
+      }
+    });
+  }
+  refreshTileStatus(false);
+  tilePrefetchSchedule();
+}
+ready = bootInit();
+renderLocateLog();
 requestPersistentStorage();
 </script>
 
@@ -4736,7 +4835,7 @@ requestPersistentStorage();
           }
           const parsed = JSON.parse(raw);
           const pointsPacked = parsed?.pointsPacked;
-          if (pointsPacked && Array.isArray(pointsPacked.lats)) {
+          if (state.isValidPackedPoints(pointsPacked)) {
             state.blobMap.set(ref, pointsPacked);
             fetched.push({ blobRef: ref, pointsPacked });
           } else {
@@ -4784,21 +4883,28 @@ requestPersistentStorage();
     if (settings) {
       try {
         appendLog('↻ Fetching snapshot…');
-        const { snapshot: remoteSnap, sha, etag, notModified } = await fetchSnapshot(settings);
+        const { snapshot: rawRemoteSnap, sha, etag, notModified } = await fetchSnapshot(settings);
         if (notModified) {
           appendLog('✓ Snapshot unchanged');
-        } else if (remoteSnap) {
-          state.snapshot = remoteSnap;
-          if (await state.saveSnapshotToStorage(remoteSnap)) {
-            if (sha) localStorage.setItem(SNAPSHOT_SHA_KEY, sha);
-            if (etag) localStorage.setItem(SNAPSHOT_ETAG_KEY, etag);
-            else localStorage.removeItem(SNAPSHOT_ETAG_KEY);
+        } else if (rawRemoteSnap) {
+          const remoteSnap = state.validateSnapshot(rawRemoteSnap);
+          if (!remoteSnap) {
+            appendLog('⚠ Rejected invalid remote snapshot');
+          } else if (!state.isMonotonicSnapshot(remoteSnap, state.snapshot)) {
+            appendLog(`⚠ Refused non-monotonic snapshot rollback (${remoteSnap.lastCompactedTs} < ${state.snapshot?.lastCompactedTs})`);
           } else {
-            appendLog('⚠ Snapshot storage quota exceeded');
+            state.snapshot = remoteSnap;
+            if (await state.saveSnapshotToStorage(remoteSnap)) {
+              if (sha) localStorage.setItem(SNAPSHOT_SHA_KEY, sha);
+              if (etag) localStorage.setItem(SNAPSHOT_ETAG_KEY, etag);
+              else localStorage.removeItem(SNAPSHOT_ETAG_KEY);
+            } else {
+              appendLog('⚠ Snapshot storage quota exceeded');
+            }
+            snapshotChanged = true;
+            const liveCount = Object.keys(remoteSnap.live || {}).length;
+            appendLog(`✓ Snapshot loaded (${liveCount} live hikes)`);
           }
-          snapshotChanged = true;
-          const liveCount = Object.keys(remoteSnap.live || {}).length;
-          appendLog(`✓ Snapshot loaded (${liveCount} live hikes)`);
         } else {
           appendLog('↳ No remote snapshot');
         }
@@ -5118,7 +5224,9 @@ requestPersistentStorage();
     const s = getSettings() || {};
     $('gh-username').value = s.username || '';
     $('gh-repo').value = s.repo || 'personal-data';
-    $('gh-token').value = s.token || '';
+    const tokenEl = $('gh-token');
+    tokenEl.value = '';
+    tokenEl.placeholder = s.token ? 'Saved — leave blank to keep current token' : 'github_pat_…';
     $('gh-status-row').style.display = 'none';
 
     // Sync the Offline Tiles section to whatever the prefetch state is now.
@@ -5202,9 +5310,11 @@ requestPersistentStorage();
   }
 
   window.saveGitHubSettings = async () => {
+    const existing = getSettings() || {};
     const username = $('gh-username').value.trim();
     const repo = $('gh-repo').value.trim();
-    const token = $('gh-token').value.trim();
+    const enteredToken = $('gh-token').value.trim();
+    const token = enteredToken || existing.token || '';
     if (!username || !repo || !token) {
       showGhStatus('All three fields are required.', true);
       return;
@@ -5234,6 +5344,9 @@ requestPersistentStorage();
       return;
     }
     setSettings({ username, repo, token });
+    const tokenEl = $('gh-token');
+    tokenEl.value = '';
+    tokenEl.placeholder = 'Saved — leave blank to keep current token';
     // Switching repos invalidates cached SHAs (they point at the old repo).
     localStorage.removeItem('cairn_device_ops_sha');
     localStorage.removeItem(SNAPSHOT_SHA_KEY);
@@ -5294,13 +5407,15 @@ requestPersistentStorage();
     setStatus(null, 'local');
     appendLog('✓ GitHub disconnected');
     $('gh-username').value = '';
-    $('gh-token').value = '';
+    const tokenEl = $('gh-token');
+    tokenEl.value = '';
+    tokenEl.placeholder = 'github_pat_…';
     $('gh-status-row').style.display = 'none';
   };
 
-  // Unregister the SW and clear every cache, then reload. localStorage is
-  // untouched, so hikes/settings/SHAs survive. Escape hatch for Android PWAs
-  // that get wedged on a stale cache that a normal refresh doesn't clear.
+  // Unregister the SW and clear Cairn's shell caches (cairn-vN), then reload.
+  // localStorage, vendor, ridge, tile, and sibling-app caches are untouched.
+  // Escape hatch for Android PWAs wedged on a stale shell cache.
   window.forceUpdate = async () => {
     if (!confirm('Force update? The app will reload and re-download assets. Your data is kept.')) return;
     try {
@@ -5314,7 +5429,7 @@ requestPersistentStorage();
       }
       if ('caches' in window) {
         const keys = await caches.keys();
-        await Promise.all(keys.filter(k => k.startsWith('cairn-v')).map(k => caches.delete(k)));
+        await Promise.all(keys.filter(k => /^cairn-v\d+$/.test(k)).map(k => caches.delete(k)));
       }
     } catch (e) {
       appendLog(`⚠ Force update error: ${e.message}`);
