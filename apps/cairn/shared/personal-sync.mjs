@@ -5,6 +5,22 @@ const APP_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const DEVICE_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const USERNAME_RE = /^[a-zA-Z0-9-]+$/;
 const REPO_RE = /^[a-zA-Z0-9._-]+$/;
+const BLOB_REF_RE = /^[a-zA-Z0-9._-]+$/;
+const BLOB_REF_MAX_LEN = 128;
+
+function assertValidBlobRef(ref) {
+  if (
+    typeof ref !== 'string' ||
+    ref.length === 0 ||
+    ref.length > BLOB_REF_MAX_LEN ||
+    !BLOB_REF_RE.test(ref) ||
+    ref === '.' ||
+    ref === '..' ||
+    ref.includes('..')
+  ) {
+    throw new Error(`invalid blob ref: ${JSON.stringify(ref)}`);
+  }
+}
 
 // ── Path safety ────────────────────────────────────────────────────────────
 
@@ -35,7 +51,25 @@ export function buildPath(appName, rel) {
 
 // ── Base64 (works in Node and browser) ─────────────────────────────────────
 
+function encodeBase64Bytes(bytes) {
+  if (typeof bytes.toBase64 === 'function') {
+    return bytes.toBase64();
+  }
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
+  let bin = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 8192) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 8192, len)));
+  }
+  return btoa(bin);
+}
+
 export function encodeBase64Utf8(str) {
+  if (typeof Uint8Array.prototype.toBase64 === 'function') {
+    return new TextEncoder().encode(str).toBase64();
+  }
   if (typeof Buffer !== 'undefined') {
     return Buffer.from(str, 'utf-8').toString('base64');
   }
@@ -50,6 +84,9 @@ export function encodeBase64Utf8(str) {
 
 export function decodeBase64Utf8(b64) {
   const cleaned = String(b64).replace(/\s/g, '');
+  if (typeof Uint8Array.fromBase64 === 'function') {
+    return new TextDecoder().decode(Uint8Array.fromBase64(cleaned));
+  }
   if (typeof Buffer !== 'undefined') {
     return Buffer.from(cleaned, 'base64').toString('utf-8');
   }
@@ -540,13 +577,103 @@ class Sync {
     }
   }
 
-  // ── Blob stubs (Phase 2) ────────────────────────────────────────────────
+  // ── Content-addressed immutable blobs ───────────────────────────────────
 
-  async putBlob(_bytes, _opts) {
-    throw new Error('putBlob: not implemented in v1');
+  async putBlob(ref, data, opts = {}) {
+    assertValidBlobRef(ref);
+    let content;
+    if (typeof data === 'string') {
+      content = encodeBase64Utf8(data);
+    } else if (data instanceof Uint8Array) {
+      content = encodeBase64Bytes(data);
+    } else {
+      throw new TypeError('putBlob: data must be a string or Uint8Array');
+    }
+
+    const settings = this._settingsOrNull();
+    if (!settings) {
+      throw new Error('GitHub settings not configured');
+    }
+
+    const url = this._contentsUrl(settings, `blobs/${ref}.json`);
+    const { message } = opts || {};
+    const commitMessage = message || `apps/${this.appName}/blobs/${ref}.json`;
+
+    const res = await this._put(url, settings.token, {
+      message: commitMessage,
+      content,
+    });
+
+    if (res.ok) {
+      const resData = await res.json().catch(() => ({}));
+      return {
+        ok: true,
+        ref,
+        sha: resData?.content?.sha || null,
+        existed: false,
+      };
+    }
+
+    // Immutable content-addressed blob: 422 ("sha" wasn't supplied) means the
+    // file already exists at this content-addressed ref — treat as idempotent.
+    if (res.status === 422) {
+      return {
+        ok: true,
+        ref,
+        sha: null,
+        existed: true,
+      };
+    }
+
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(`putBlob failed: ${res.status} ${errData?.message || ''}`.trim());
   }
 
-  async getBlob(_ref) {
-    throw new Error('getBlob: not implemented in v1');
+  async getBlob(ref) {
+    assertValidBlobRef(ref);
+    const settings = this._settingsOrNull();
+    if (!settings) {
+      throw new Error('GitHub settings not configured');
+    }
+
+    const url = this._contentsUrl(settings, `blobs/${ref}.json`);
+    const res = await this.fetch(url, {
+      method: 'GET',
+      headers: this._headers(settings.token),
+    });
+
+    if (res.status === 404) return null;
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(`getBlob failed: ${res.status} ${errData?.message || ''}`.trim());
+    }
+
+    const data = await res.json();
+    let b64 = data?.content;
+    const isZeroByteBase64 = b64 === '' && data?.encoding === 'base64' && data?.size === 0;
+
+    // Contents API returns empty content (encoding:"none") for files > 1MB.
+    // Fall back to the git blob API, verified via _assertSafeBlobUrl.
+    if (!b64 && !isZeroByteBase64 && data?.sha) {
+      const blobUrl = this._blobUrl(settings, data.sha);
+      const blobRes = await this.fetch(blobUrl, {
+        method: 'GET',
+        headers: this._headers(settings.token),
+      });
+      if (!blobRes.ok) {
+        const errData = await blobRes.json().catch(() => ({}));
+        throw new Error(`getBlob blob fallback failed: ${blobRes.status} ${errData?.message || ''}`.trim());
+      }
+      const blobData = await blobRes.json();
+      if (blobData?.encoding === 'base64') b64 = blobData.content;
+    }
+
+    if (isZeroByteBase64) return '';
+    if (!b64) {
+      throw new Error(`getBlob ${ref} returned empty content`);
+    }
+
+    return decodeBase64Utf8(b64);
   }
 }

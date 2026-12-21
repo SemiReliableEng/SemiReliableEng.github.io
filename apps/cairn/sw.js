@@ -15,7 +15,7 @@
 //                       imported hikes) doesn't get wiped on every UI release.
 //   RIDGE_CACHE       — static Bay Area Ridge Trail geometry (ridge-trail.json);
 //                       preserved across shell bumps.
-const CACHE = 'cairn-v44';
+const CACHE = 'cairn-v47';
 const VENDOR_CACHE = 'cairn-vendor-v1';
 const BASE_TILES_CACHE = 'cairn-tiles-base-v2';
 const TILES_CACHE = 'cairn-tiles-v1';
@@ -37,6 +37,8 @@ const APP_SHELL = [
   './icon-512.png',
   './snapshot.mjs',
   './geo.mjs',
+  './storage.mjs',
+  './ridge-worker.mjs',
   './shared/personal-sync.mjs',
 ];
 
@@ -85,6 +87,29 @@ const BASE_TILES = (() => {
   return urls;
 })();
 
+const BASE_TILES_CONCURRENCY = 3;
+
+// Populate base tiles best-effort with bounded concurrency so the 227-tile
+// Bay Area precache doesn't starve active viewport tiles or ridge-trail.json
+// on first install. Skips any URL already cached in BASE_TILES_CACHE.
+async function precacheBaseTiles() {
+  try {
+    const c = await caches.open(BASE_TILES_CACHE);
+    const existing = new Set((await c.keys()).map((r) => r.url));
+    const missing = BASE_TILES.filter((u) => !existing.has(u));
+    if (missing.length === 0) return;
+    let cursor = 0;
+    const workerCount = Math.min(BASE_TILES_CONCURRENCY, missing.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < missing.length) {
+        const u = missing[cursor++];
+        await c.add(u).catch(() => {});
+      }
+    });
+    await Promise.all(workers);
+  } catch {}
+}
+
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const shell = caches.open(CACHE).then((c) =>
@@ -106,16 +131,10 @@ self.addEventListener('install', (e) => {
         await c.add(new Request('./ridge-trail.json', { cache: 'reload' })).catch(() => {});
       }
     });
-    // Populate base tiles best-effort without blocking or failing APP_SHELL install.
-    caches.open(BASE_TILES_CACHE).then(async (c) => {
-      const existing = new Set((await c.keys()).map((r) => r.url));
-      await Promise.allSettled(
-        BASE_TILES
-          .filter((u) => !existing.has(u))
-          .map((u) => c.add(u).catch(() => {}))
-      );
-    }).catch(() => {});
     await Promise.all([shell, vendor, ridge]);
+    // Detached from install's waitUntil so install/skipWaiting completes fast
+    // and never fails if Esri tiles are unavailable offline.
+    precacheBaseTiles();
     await self.skipWaiting();
   })());
 });
@@ -167,67 +186,93 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Map tiles: cache-first across all caches (so a base-cache or trail-cache
-  // hit short-circuits the network). Misses are written to TILES_CACHE so
-  // they survive app-shell version bumps.
+  // Map tiles: cache-first scoped to TILES_CACHE then BASE_TILES_CACHE (avoids
+  // probing unrelated origin caches like sibling apps). Misses are written
+  // durably to TILES_CACHE via e.waitUntil so writes survive SW spindown and
+  // the page can skip redundant client-side cache.put().
   if (TILE_HOSTS.has(url.hostname)) {
-    e.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
-            const clone = res.clone();
-            caches.open(TILES_CACHE).then((c) => c.put(req, clone)).catch(() => {});
-          }
-          return res;
-        }).catch(() => new Response('', { status: 504 }));
-      }),
-    );
+    let putPromise = null;
+    const responsePromise = (async () => {
+      const cached =
+        (await caches.match(req, { cacheName: TILES_CACHE })) ||
+        (await caches.match(req, { cacheName: BASE_TILES_CACHE }));
+      if (cached) return cached;
+      try {
+        const res = await fetch(req);
+        if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
+          const clone = res.clone();
+          putPromise = caches.open(TILES_CACHE)
+            .then((c) => c.put(req, clone))
+            .catch(() => {});
+        }
+        return res;
+      } catch {
+        return new Response('', { status: 504 });
+      }
+    })();
+    e.respondWith(responsePromise);
+    e.waitUntil(responsePromise.then(() => putPromise, () => {}));
     return;
   }
 
-  // CDN vendor dependencies: cache-first, populate into persistent VENDOR_CACHE.
+  // CDN vendor dependencies: cache-first scoped to persistent VENDOR_CACHE.
   if (CDN_HOSTS.has(url.hostname)) {
-    e.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
-            const clone = res.clone();
-            caches.open(VENDOR_CACHE).then((c) => c.put(req, clone)).catch(() => {});
-          }
-          return res;
-        }).catch(() => new Response('', { status: 504 }));
-      }),
-    );
+    let putPromise = null;
+    const responsePromise = (async () => {
+      const cached = await caches.match(req, { cacheName: VENDOR_CACHE });
+      if (cached) return cached;
+      try {
+        const res = await fetch(req);
+        if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
+          const clone = res.clone();
+          putPromise = caches.open(VENDOR_CACHE)
+            .then((c) => c.put(req, clone))
+            .catch(() => {});
+        }
+        return res;
+      } catch {
+        return new Response('', { status: 504 });
+      }
+    })();
+    e.respondWith(responsePromise);
+    e.waitUntil(responsePromise.then(() => putPromise, () => {}));
     return;
   }
 
-  // Same-origin app shell + static assets: cache-first, populate on miss.
-  // Navigations fall back to index.html when entirely offline so the app
-  // still boots.
+  // Same-origin app shell + static assets: cache-first scoped to RIDGE_CACHE
+  // (with CACHE fallback) for ridge-trail.json, or CACHE for everything else.
+  // Navigations fall back to cached index.html when entirely offline so the
+  // app still boots.
   const scopePrefix = new URL('./', self.location).pathname;
   if (url.origin === self.location.origin && url.pathname.startsWith(scopePrefix)) {
     const isRidgeJson = url.pathname === `${scopePrefix}ridge-trail.json`;
     const targetCache = isRidgeJson ? RIDGE_CACHE : CACHE;
-    e.respondWith(
-      caches.open(targetCache).then((c) => c.match(req)).then((cached) => {
-        if (cached) return cached;
+    let putPromise = null;
+    const responsePromise = (async () => {
+      const cached = isRidgeJson
+        ? ((await caches.match(req, { cacheName: RIDGE_CACHE })) ||
+           (await caches.match(req, { cacheName: CACHE })))
+        : (await caches.match(req, { cacheName: CACHE }));
+      if (cached) return cached;
+      try {
         const fetchReq = isRidgeJson ? new Request(req, { cache: 'reload' }) : req;
-        return fetch(fetchReq).then((res) => {
-          if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
-            const clone = res.clone();
-            caches.open(targetCache).then((c) => c.put(req, clone)).catch(() => {});
-          }
-          return res;
-        }).catch(() => {
-          if (req.mode === 'navigate') {
-            return caches.open(CACHE).then((c) => c.match('./index.html'))
-              .then((res) => res || new Response('', { status: 504 }));
-          }
-          return new Response('', { status: 504 });
-        });
-      }),
-    );
+        const res = await fetch(fetchReq);
+        if (res.ok && (res.type === 'basic' || res.type === 'cors')) {
+          const clone = res.clone();
+          putPromise = caches.open(targetCache)
+            .then((c) => c.put(req, clone))
+            .catch(() => {});
+        }
+        return res;
+      } catch {
+        if (req.mode === 'navigate') {
+          return (await caches.match('./index.html', { cacheName: CACHE })) ||
+            new Response('', { status: 504 });
+        }
+        return new Response('', { status: 504 });
+      }
+    })();
+    e.respondWith(responsePromise);
+    e.waitUntil(responsePromise.then(() => putPromise, () => {}));
   }
 });

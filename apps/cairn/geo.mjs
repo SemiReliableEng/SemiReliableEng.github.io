@@ -62,6 +62,57 @@ export function trimTrailingVehicle(pts) {
   const MAX_BOARDING_WINDOW_MS = 10 * 60 * 1000;// 10 minutes boarding search window
   const MIN_CAR_DIST_M = 200.0;                 // at least 200 m driving in tail
 
+  // Conservative tail-first fast check before allocating 4 full-length Float64Arrays:
+  // smoothedSpeed(i) is a weighted average of stepSpeeds over [i-20, i+20], so it can
+  // only reach V_CAR_MPS if at least one raw segment in that window reaches V_CAR_MPS.
+  // The main onset loop returns untouched if accumTailDist > 500 m or (tEnd - ti) > 1 h
+  // before seeing any car-speed point. If no segment in that tail + 20-pt lookbehind
+  // reaches V_CAR_MPS - 1e-6, the full algorithm is provably a no-op.
+  const tEnd = pts[n - 1].timeMs;
+  const V_CAR_FAST_MPS = V_CAR_MPS - 1e-6;
+  let fastTailDist = 0;
+  let mayHaveCar = false;
+  let stopIdx = 1;
+  for (let i = n - 1; i >= 1; i--) {
+    const ti = pts[i].timeMs;
+    if (Number.isFinite(ti) && (tEnd - ti) > MAX_SEARCH_TIME_MS) {
+      stopIdx = i + 1;
+      break;
+    }
+    const d = distM(pts[i - 1], pts[i]);
+    const tPrev = pts[i - 1].timeMs;
+    const speed = (Number.isFinite(ti) && Number.isFinite(tPrev))
+      ? d / Math.max(0.1, (ti - tPrev) / 1000)
+      : d;
+    if (speed >= V_CAR_FAST_MPS) {
+      mayHaveCar = true;
+      break;
+    }
+    fastTailDist += d;
+    if (fastTailDist > 501) {
+      stopIdx = i;
+      break;
+    }
+  }
+  if (!mayHaveCar) {
+    const lookLo = Math.max(1, stopIdx - 20);
+    for (let i = stopIdx - 1; i >= lookLo; i--) {
+      const d = distM(pts[i - 1], pts[i]);
+      const ti = pts[i].timeMs;
+      const tPrev = pts[i - 1].timeMs;
+      const speed = (Number.isFinite(ti) && Number.isFinite(tPrev))
+        ? d / Math.max(0.1, (ti - tPrev) / 1000)
+        : d;
+      if (speed >= V_CAR_FAST_MPS) {
+        mayHaveCar = true;
+        break;
+      }
+    }
+  }
+  if (!mayHaveCar) {
+    return { coords: pts, trimmedKm: 0 };
+  }
+
   const stepDists = new Float64Array(n);
   const stepDts = new Float64Array(n);
   const stepSpeeds = new Float64Array(n);
@@ -102,7 +153,6 @@ export function trimTrailingVehicle(pts) {
     return s;
   }
 
-  const tEnd = pts[n - 1].timeMs;
   let accumTailDist = 0;
   let highSpeedDist = 0;
   let onsetIdx = -1;
@@ -383,21 +433,77 @@ export function buildRidgeEdgeIndex(ridgeSegments = lastRidgeSegments) {
   const segs = normalizeSegments(ridgeSegments);
   lastRidgeSegments = segs;
   const grid = new Map();
-  const edges = [];
 
+  let totalEdges = 0;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+
+  for (let segIdx = 0; segIdx < segs.length; segIdx++) {
+    const seg = segs[segIdx];
+    if (seg.length < 2) continue;
+    totalEdges += seg.length - 1;
+    for (let i = 0; i < seg.length; i++) {
+      const p = seg[i];
+      if (p.lat < minLat) minLat = p.lat;
+      if (p.lat > maxLat) maxLat = p.lat;
+      if (p.lon < minLon) minLon = p.lon;
+      if (p.lon > maxLon) maxLon = p.lon;
+    }
+  }
+
+  const edges = new Array(totalEdges);
+  const aLats = new Float64Array(totalEdges);
+  const aLons = new Float64Array(totalEdges);
+  const dLats = new Float64Array(totalEdges);
+  const dLons = new Float64Array(totalEdges);
+  const segIdxs = new Int32Array(totalEdges);
+  const vis = new Int32Array(totalEdges);
+
+  const bbox = totalEdges > 0 ? { minLat, maxLat, minLon, maxLon } : null;
+  let minBLat = 0;
+  let maxBLat = -1;
+  let minBLon = 0;
+  let maxBLon = -1;
+  let coarseBits = null;
+  let coarseW = 0;
+
+  if (totalEdges > 0) {
+    minBLat = Math.round(minLat / RIDGE_BUCKET) - 1;
+    maxBLat = Math.round(maxLat / RIDGE_BUCKET) + 1;
+    minBLon = Math.round(minLon / RIDGE_BUCKET) - 1;
+    maxBLon = Math.round(maxLon / RIDGE_BUCKET) + 1;
+    const cH = ((maxBLat - minBLat) >> 2) + 1;
+    const cW = ((maxBLon - minBLon) >> 2) + 1;
+    if (cH > 0 && cW > 0 && cH * cW <= 2_000_000) {
+      coarseW = cW;
+      coarseBits = new Uint8Array((cH * cW + 7) >> 3);
+    }
+  }
+
+  let idx = 0;
   for (let segIdx = 0; segIdx < segs.length; segIdx++) {
     const seg = segs[segIdx];
     for (let i = 1; i < seg.length; i++) {
       const a = seg[i - 1];
       const b = seg[i];
-      const idx = edges.length;
-      edges.push({ segIdx, vi: i - 1, a, b });
-      const span = Math.max(Math.abs(b.lat - a.lat), Math.abs(b.lon - a.lon));
+      const dLat = b.lat - a.lat;
+      const dLon = b.lon - a.lon;
+      edges[idx] = { segIdx, vi: i - 1, a, b };
+      aLats[idx] = a.lat;
+      aLons[idx] = a.lon;
+      dLats[idx] = dLat;
+      dLons[idx] = dLon;
+      segIdxs[idx] = segIdx;
+      vis[idx] = i - 1;
+
+      const span = Math.max(Math.abs(dLat), Math.abs(dLon));
       const steps = Math.max(1, Math.ceil(span / (RIDGE_BUCKET / 2)));
       for (let s = 0; s <= steps; s++) {
         const t = s / steps;
-        const bLat = Math.round((a.lat + (b.lat - a.lat) * t) / RIDGE_BUCKET);
-        const bLon = Math.round((a.lon + (b.lon - a.lon) * t) / RIDGE_BUCKET);
+        const bLat = Math.round((a.lat + dLat * t) / RIDGE_BUCKET);
+        const bLon = Math.round((a.lon + dLon * t) / RIDGE_BUCKET);
         const key = ((bLat & 0xFFFF) << 16) | (bLon & 0xFFFF);
         let bucket = grid.get(key);
         if (!bucket) {
@@ -405,7 +511,12 @@ export function buildRidgeEdgeIndex(ridgeSegments = lastRidgeSegments) {
           grid.set(key, bucket);
         }
         if (bucket[bucket.length - 1] !== idx) bucket.push(idx);
+        if (coarseBits) {
+          const bi = ((bLat - minBLat) >> 2) * coarseW + ((bLon - minBLon) >> 2);
+          coarseBits[bi >> 3] |= (1 << (bi & 7));
+        }
       }
+      idx++;
     }
   }
 
@@ -413,8 +524,21 @@ export function buildRidgeEdgeIndex(ridgeSegments = lastRidgeSegments) {
     grid,
     edges,
     segments: segs,
-    seenStamp: new Uint32Array(edges.length),
+    seenStamp: new Uint32Array(totalEdges),
     queryId: 0,
+    bbox,
+    minBLat,
+    maxBLat,
+    minBLon,
+    maxBLon,
+    coarseBits,
+    coarseW,
+    aLats,
+    aLons,
+    dLats,
+    dLons,
+    segIdxs,
+    vis,
   };
 }
 
@@ -437,12 +561,68 @@ export function projectToSeg(p, a, b) {
 
 export function projectOntoRidge(p, maxDist, index, arcs = lastRidgeArcs) {
   if (!p || !index || !index.grid || !index.edges) return null;
+  const pLat = p.lat;
+  const pLon = p.lon;
   const latM = 111320;
-  const lonM = 111320 * Math.cos(p.lat * Math.PI / 180);
+  const lonM = 111320 * Math.cos(pLat * Math.PI / 180);
+
+  // Fast coarse bbox early-out (immediately skips grid probe for hikes outside the Bay Area)
+  const bbox = index.bbox;
+  if (bbox) {
+    const latPad = maxDist / latM + RIDGE_BUCKET;
+    if (pLat < bbox.minLat - latPad || pLat > bbox.maxLat + latPad) return null;
+    if (lonM > 1e-6) {
+      const lonPad = maxDist / lonM + RIDGE_BUCKET;
+      if (pLon < bbox.minLon - lonPad || pLon > bbox.maxLon + lonPad) return null;
+    }
+  } else if (index.edges.length === 0) {
+    return null;
+  }
+
   const lonMPerBucket = RIDGE_BUCKET * lonM;
   const r = Math.ceil(maxDist / Math.max(lonMPerBucket, 1)) + 1;
-  const bLat = Math.round(p.lat / RIDGE_BUCKET);
-  const bLon = Math.round(p.lon / RIDGE_BUCKET);
+  const bLat = Math.round(pLat / RIDGE_BUCKET);
+  const bLon = Math.round(pLon / RIDGE_BUCKET);
+
+  let latLo = bLat - r;
+  let latHi = bLat + r;
+  let lonLo = bLon - r;
+  let lonHi = bLon + r;
+
+  const hasBucketBounds = index.minBLat !== undefined && index.maxBLat >= index.minBLat;
+  if (hasBucketBounds) {
+    if (latHi < index.minBLat || latLo > index.maxBLat ||
+        lonHi < index.minBLon || lonLo > index.maxBLon) {
+      return null;
+    }
+    if (latLo < index.minBLat) latLo = index.minBLat;
+    if (latHi > index.maxBLat) latHi = index.maxBLat;
+    if (lonLo < index.minBLon) lonLo = index.minBLon;
+    if (lonHi > index.maxBLon) lonHi = index.maxBLon;
+  }
+
+  const coarseBits = index.coarseBits;
+  const minBLat = index.minBLat;
+  const minBLon = index.minBLon;
+  const coarseW = index.coarseW;
+  if (coarseBits) {
+    const cLatLo = (latLo - minBLat) >> 2;
+    const cLatHi = (latHi - minBLat) >> 2;
+    const cLonLo = (lonLo - minBLon) >> 2;
+    const cLonHi = (lonHi - minBLon) >> 2;
+    let anyHit = false;
+    outer: for (let cl = cLatLo; cl <= cLatHi; cl++) {
+      const row = cl * coarseW;
+      for (let cn = cLonLo; cn <= cLonHi; cn++) {
+        const bi = row + cn;
+        if (coarseBits[bi >> 3] & (1 << (bi & 7))) {
+          anyHit = true;
+          break outer;
+        }
+      }
+    }
+    if (!anyHit) return null;
+  }
 
   let seenStamp = index.seenStamp;
   if (!seenStamp || seenStamp.length < index.edges.length) {
@@ -456,20 +636,77 @@ export function projectOntoRidge(p, maxDist, index, arcs = lastRidgeArcs) {
   }
 
   let bestD2 = maxDist * maxDist;
-  let bestEdge = null;
+  let bestEi = -1;
   let bestT = 0;
+
+  const grid = index.grid;
+  const aLats = index.aLats;
+
+  if (aLats) {
+    const aLons = index.aLons;
+    const dLats = index.dLats;
+    const dLons = index.dLons;
+
+    for (let curLat = latLo; curLat <= latHi; curLat++) {
+      const latPart = (curLat & 0xFFFF) << 16;
+      const cRow = coarseBits ? (((curLat - minBLat) >> 2) * coarseW) : 0;
+      for (let curLon = lonLo; curLon <= lonHi; curLon++) {
+        if (coarseBits) {
+          const bi = cRow + ((curLon - minBLon) >> 2);
+          if (!(coarseBits[bi >> 3] & (1 << (bi & 7)))) continue;
+        }
+        const bucket = grid.get(latPart | (curLon & 0xFFFF));
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const ei = bucket[k];
+          if (seenStamp[ei] === queryId) continue;
+          seenStamp[ei] = queryId;
+
+          const px = (pLon - aLons[ei]) * lonM;
+          const py = (pLat - aLats[ei]) * latM;
+          const bx = dLons[ei] * lonM;
+          const by = dLats[ei] * latM;
+          const len2 = bx * bx + by * by;
+          const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, (px * bx + py * by) / len2));
+          const dx = px - t * bx;
+          const dy = py - t * by;
+          const d2 = dx * dx + dy * dy;
+          if (d2 > bestD2 || (bestEi !== -1 && d2 >= bestD2)) continue;
+          bestD2 = d2;
+          bestEi = ei;
+          bestT = t;
+        }
+      }
+    }
+
+    if (bestEi === -1) return null;
+    const segIdx = index.segIdxs[bestEi];
+    const vi = index.vis[bestEi];
+    const segArcs = arcs ? arcs[segIdx] : null;
+    const edgeLen = segArcs
+      ? (segArcs[vi + 1] - segArcs[vi])
+      : distM(index.edges[bestEi].a, index.edges[bestEi].b);
+    const baseArc = segArcs ? segArcs[vi] : 0;
+
+    return {
+      d: Math.sqrt(bestD2),
+      segIdx,
+      lat: aLats[bestEi] + dLats[bestEi] * bestT,
+      lon: aLons[bestEi] + dLons[bestEi] * bestT,
+      arc: baseArc + bestT * edgeLen,
+    };
+  }
+
+  // Fallback for externally constructed index objects without SoA arrays
+  const edges = index.edges;
+  let bestEdge = null;
   let bestLat = 0;
   let bestLon = 0;
 
-  const edges = index.edges;
-  const grid = index.grid;
-  const pLat = p.lat;
-  const pLon = p.lon;
-
-  for (let dlat = -r; dlat <= r; dlat++) {
-    const latPart = ((bLat + dlat) & 0xFFFF) << 16;
-    for (let dlon = -r; dlon <= r; dlon++) {
-      const bucket = grid.get(latPart | ((bLon + dlon) & 0xFFFF));
+  for (let curLat = latLo; curLat <= latHi; curLat++) {
+    const latPart = (curLat & 0xFFFF) << 16;
+    for (let curLon = lonLo; curLon <= lonHi; curLon++) {
+      const bucket = grid.get(latPart | (curLon & 0xFFFF));
       if (!bucket) continue;
       for (let k = 0; k < bucket.length; k++) {
         const ei = bucket[k];
@@ -575,8 +812,12 @@ export function repairArcSpikes(coords, projs) {
       const c = projs[i + 1];
       if (!a || !b || !c) continue;
       if (a.segIdx !== b.segIdx || b.segIdx !== c.segIdx) continue;
+      const dBA = Math.abs(b.arc - a.arc);
+      const dBC = Math.abs(b.arc - c.arc);
+      // Since step = distM(...) + distM(...) + ARC_SLACK_M >= ARC_SLACK_M, skip distM when trivially within slack
+      if (dBA <= ARC_SLACK_M || dBC <= ARC_SLACK_M) continue;
       const step = distM(coords[i - 1], coords[i]) + distM(coords[i], coords[i + 1]) + ARC_SLACK_M;
-      if (Math.abs(b.arc - a.arc) <= step || Math.abs(b.arc - c.arc) <= step) continue;
+      if (dBA <= step || dBC <= step) continue;
       if (Math.abs(c.arc - a.arc) > Math.max(step, SPIKE_NEIGHBOR_M)) continue;
       b.arc = (a.arc + c.arc) / 2;
       repaired++;
@@ -743,12 +984,19 @@ export function matchHikeToRidge(coords, index, arcs = lastRidgeArcs, ridgeSegme
   const segs = ridgeSegments
     ? normalizeSegments(ridgeSegments)
     : (index?.segments || arcs?._segments || lastRidgeSegments);
-  const cum = [0];
-  for (let i = 1; i < coords.length; i++) {
+  const n = coords.length;
+  const cum = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
     cum[i] = cum[i - 1] + distM(coords[i - 1], coords[i]);
   }
 
-  const projTight = coords.map((c) => projectOntoRidge(c, ANCHOR_SNAP_M, index, arcs));
+  const projTight = new Array(n);
+  const rawTightArcs = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const pr = projectOntoRidge(coords[i], ANCHOR_SNAP_M, index, arcs);
+    projTight[i] = pr;
+    if (pr) rawTightArcs[i] = pr.arc;
+  }
   const spikes = repairArcSpikes(coords, projTight);
   const anchors = seedRuns(projTight)
     .filter((r) => cum[r.end] - cum[r.start] >= ANCHOR_MIN_M);
@@ -756,11 +1004,28 @@ export function matchHikeToRidge(coords, index, arcs = lastRidgeArcs, ridgeSegme
 
   let grownM = 0;
   let bridgedM = 0;
-  const matched = new Array(coords.length).fill(false);
-  const projs = new Array(coords.length).fill(null);
+  const matched = new Array(n).fill(false);
+  const projs = new Array(n).fill(null);
 
   if (anchors.length) {
-    const projWide = coords.map((c) => projectOntoRidge(c, GROW_SNAP_M, index, arcs));
+    // Reuse projTight[i] for projWide[i] when non-null: the nearest edge <= ANCHOR_SNAP_M
+    // is also the nearest within GROW_SNAP_M. Copy into a fresh object with the pre-repair
+    // arc so repairArcSpikes(coords, projWide) does not alias or inherit projTight mutations.
+    const projWide = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const pt = projTight[i];
+      if (pt) {
+        projWide[i] = {
+          d: pt.d,
+          segIdx: pt.segIdx,
+          lat: pt.lat,
+          lon: pt.lon,
+          arc: rawTightArcs[i],
+        };
+      } else {
+        projWide[i] = projectOntoRidge(coords[i], GROW_SNAP_M, index, arcs);
+      }
+    }
     repairArcSpikes(coords, projWide);
     const seeds = anchors.map((r) => ({ start: r.start, end: r.end }));
     for (const r of anchors) growAnchor(r, coords, projWide);
@@ -786,9 +1051,9 @@ export function matchHikeToRidge(coords, index, arcs = lastRidgeArcs, ridgeSegme
     }
     merged.forEach(reface);
 
-    const grownMask = new Array(coords.length).fill(false);
+    const grownMask = new Uint8Array(n);
     for (const r of merged) {
-      for (let j = r.start; j <= r.end; j++) grownMask[j] = true;
+      for (let j = r.start; j <= r.end; j++) grownMask[j] = 1;
     }
     for (let i = 0; i < merged.length; i++) {
       const r = merged[i];
@@ -807,14 +1072,14 @@ export function matchHikeToRidge(coords, index, arcs = lastRidgeArcs, ridgeSegme
 
     const covered = (mask) => {
       let m = 0;
-      for (let i = 1; i < coords.length; i++) {
+      for (let i = 1; i < n; i++) {
         if (mask[i - 1] && mask[i]) m += cum[i] - cum[i - 1];
       }
       return m;
     };
-    const seedMask = new Array(coords.length).fill(false);
+    const seedMask = new Uint8Array(n);
     for (const r of seeds) {
-      for (let j = r.start; j <= r.end; j++) seedMask[j] = true;
+      for (let j = r.start; j <= r.end; j++) seedMask[j] = 1;
     }
     grownM = covered(grownMask) - covered(seedMask);
     bridgedM = covered(matched) - covered(grownMask);
@@ -831,7 +1096,7 @@ export function matchHikeToRidge(coords, index, arcs = lastRidgeArcs, ridgeSegme
       bridgedM,
       spikes,
       matchedM: anchoredM + grownM + bridgedM,
-      totalM: cum[cum.length - 1] || 0,
+      totalM: cum[n - 1] || 0,
     },
   };
 }
@@ -842,13 +1107,44 @@ export function ridgePathBetween(segIdx, arcFrom, arcTo, ridgeSegments = lastRid
   const seg = segs?.[segIdx];
   const a = resolvedArcs?.[segIdx];
   if (!seg || !a) return [];
+  const n = Math.min(seg.length, a.length);
+  if (!n) return [];
   const lo = Math.min(arcFrom, arcTo);
   const hi = Math.max(arcFrom, arcTo);
-  const out = [];
-  for (let i = 0; i < seg.length; i++) {
-    if (a[i] > lo && a[i] < hi) out.push({ lat: seg[i].lat, lon: seg[i].lon });
+  if (!(lo < hi) || hi <= a[0] || lo >= a[n - 1]) return [];
+
+  // First index where a[i] > lo (strict exclusive lower bound)
+  let l = 0;
+  let r = n;
+  while (l < r) {
+    const mid = (l + r) >>> 1;
+    if (a[mid] <= lo) l = mid + 1;
+    else r = mid;
   }
-  if (arcTo < arcFrom) out.reverse();
+  const start = l;
+
+  // First index where a[i] >= hi (strict exclusive upper bound)
+  l = start;
+  r = n;
+  while (l < r) {
+    const mid = (l + r) >>> 1;
+    if (a[mid] < hi) l = mid + 1;
+    else r = mid;
+  }
+  const end = l;
+
+  const count = end - start;
+  if (count <= 0) return [];
+  const out = new Array(count);
+  if (arcTo < arcFrom) {
+    for (let i = end - 1, j = 0; i >= start; i--, j++) {
+      out[j] = { lat: seg[i].lat, lon: seg[i].lon };
+    }
+  } else {
+    for (let i = start, j = 0; i < end; i++, j++) {
+      out[j] = { lat: seg[i].lat, lon: seg[i].lon };
+    }
+  }
   return out;
 }
 
@@ -1401,7 +1697,7 @@ export function computeRidgeCoverageDetail(
   sections = [],
   coverageSamples = null,
   hikePointsFn = null,
-  { minGapKm = MIN_UNCOVERED_GAP_KM } = {},
+  { minGapKm = MIN_UNCOVERED_GAP_KM, coveredMask: precomputedMask = null } = {},
 ) {
   let samples = coverageSamples;
   if (!samples || typeof samples.count !== 'number' || !samples.pathOffsets) {
@@ -1426,7 +1722,25 @@ export function computeRidgeCoverageDetail(
   let coveredMask = null;
   let coveredKm = 0;
 
-  if (Array.isArray(hikes) && hikes.length) {
+  if (precomputedMask && precomputedMask.length === count) {
+    coveredMask = precomputedMask;
+    for (let pIdx = 0; pIdx < numPaths; pIdx++) {
+      const startOff = pathOffsets[pIdx];
+      const endOff = pathOffsets[pIdx + 1];
+      let pCov = 0;
+      let pCovCount = 0;
+      for (let i = startOff; i < endOff; i++) {
+        if (coveredMask[i]) {
+          const pk = pieceKms[i];
+          pCov += pk;
+          coveredKm += pk;
+          pCovCount++;
+        }
+      }
+      pathCoveredKms[pIdx] = pCov;
+      pathCoveredCounts[pIdx] = pCovCount;
+    }
+  } else if (Array.isArray(hikes) && hikes.length) {
     const grid = buildHikeCoverageGrid(hikes, hikePointsFn);
     if (grid.size > 0) {
       coveredMask = new Uint8Array(count);
@@ -1611,6 +1925,157 @@ export function recomputeCoverageKm(hikes, ridgeSegments = lastRidgeSegments, co
   return covered;
 }
 
+export function buildRidgeSampleIndex(samples) {
+  const grid = new Map();
+  if (!samples || !samples.count) {
+    return {
+      grid,
+      count: 0,
+      bucket: RIDGE_BUCKET,
+      bbox: null,
+      seenStamp: new Uint32Array(0),
+      queryId: 0,
+    };
+  }
+
+  const { lats, lons, bLats, bLons, count } = samples;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+
+  for (let i = 0; i < count; i++) {
+    const lat = lats[i];
+    const lon = lons[i];
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+    const key = ((bLats[i] & 0xFFFF) << 16) | (bLons[i] & 0xFFFF);
+    let cell = grid.get(key);
+    if (!cell) {
+      cell = [];
+      grid.set(key, cell);
+    }
+    cell.push(i);
+  }
+
+  return {
+    grid,
+    count,
+    bucket: RIDGE_BUCKET,
+    bbox: { minLat, maxLat, minLon, maxLon },
+    seenStamp: new Uint32Array(count),
+    queryId: 0,
+  };
+}
+
+export function computeHikeCoveredSamples(pts, sampleIndex, samples) {
+  if (!Array.isArray(pts) || !pts.length || !sampleIndex || !sampleIndex.grid || !samples || !samples.count) {
+    return new Uint32Array(0);
+  }
+  const bbox = sampleIndex.bbox;
+  if (!bbox) return new Uint32Array(0);
+
+  const count = samples.count;
+  const { lats, lons, lonMs } = samples;
+  const grid = sampleIndex.grid;
+  const bucket = sampleIndex.bucket || RIDGE_BUCKET;
+  const latM = 111320;
+  const maxD2 = COVERAGE_M * COVERAGE_M;
+  const latPad = COVERAGE_M / latM + bucket;
+
+  let seenStamp = sampleIndex.seenStamp;
+  if (!seenStamp || seenStamp.length < count) {
+    seenStamp = sampleIndex.seenStamp = new Uint32Array(count);
+    sampleIndex.queryId = 0;
+  }
+  let queryId = (sampleIndex.queryId = (sampleIndex.queryId + 1) | 0);
+  if (queryId <= 0) {
+    seenStamp.fill(0);
+    queryId = sampleIndex.queryId = 1;
+  }
+
+  const hits = [];
+  const minLatBound = bbox.minLat - latPad;
+  const maxLatBound = bbox.maxLat + latPad;
+
+  for (let j = 0; j < pts.length; j++) {
+    const p = pts[j];
+    const pLat = Array.isArray(p) ? p[0] : p.lat;
+    if (pLat < minLatBound || pLat > maxLatBound) continue;
+    const pLon = Array.isArray(p) ? p[1] : p.lon;
+
+    const absLat = Math.abs(pLat);
+    // At |lat| <= 55°, 1 longitude bucket >= 31.9 m > COVERAGE_M (30 m), so a 3x3 probe is exact.
+    let rLon = 1;
+    if (absLat <= 55) {
+      const lonPad = COVERAGE_M / (latM * 0.57) + bucket;
+      if (pLon < bbox.minLon - lonPad || pLon > bbox.maxLon + lonPad) continue;
+    } else {
+      const cosLat = Math.cos(pLat * Math.PI / 180);
+      const lonMPerBucket = bucket * latM * cosLat;
+      if (lonMPerBucket > 1e-6) {
+        const lonPad = COVERAGE_M / (latM * cosLat) + bucket;
+        if (pLon < bbox.minLon - lonPad || pLon > bbox.maxLon + lonPad) continue;
+        rLon = Math.max(1, Math.ceil(COVERAGE_M / lonMPerBucket));
+      } else {
+        rLon = 2;
+      }
+    }
+
+    const bLat = Math.round(pLat / bucket);
+    const bLon = Math.round(pLon / bucket);
+
+    for (let dlat = -1; dlat <= 1; dlat++) {
+      const latPart = ((bLat + dlat) & 0xFFFF) << 16;
+      for (let dlon = -rLon; dlon <= rLon; dlon++) {
+        const cell = grid.get(latPart | ((bLon + dlon) & 0xFFFF));
+        if (!cell) continue;
+        for (let k = 0; k < cell.length; k++) {
+          const si = cell[k];
+          if (seenStamp[si] === queryId) continue;
+          const dy = (pLat - lats[si]) * latM;
+          const dx = (pLon - lons[si]) * lonMs[si];
+          if (dx * dx + dy * dy <= maxD2) {
+            seenStamp[si] = queryId;
+            hits.push(si);
+          }
+        }
+      }
+    }
+  }
+
+  const out = new Uint32Array(hits.length);
+  for (let i = 0; i < hits.length; i++) out[i] = hits[i];
+  return out;
+}
+
+export function aggregateCoverageKm(coveredArrays, samples) {
+  if (!samples || !samples.count) {
+    return { coveredKm: 0, totalKm: samples?.totalKm || 0 };
+  }
+  const { count, pieceKms, totalKm } = samples;
+  if (!coveredArrays) {
+    return { coveredKm: 0, totalKm };
+  }
+
+  const mask = new Uint8Array(count);
+  for (const arr of coveredArrays) {
+    if (!arr || !arr.length) continue;
+    for (let i = 0; i < arr.length; i++) {
+      const si = arr[i];
+      if (si < count) mask[si] = 1;
+    }
+  }
+
+  let coveredKm = 0;
+  for (let i = 0; i < count; i++) {
+    if (mask[i]) coveredKm += pieceKms[i];
+  }
+  return { coveredKm, totalKm };
+}
+
 export function deterministicHikeColor(id, colors) {
   if (!Array.isArray(colors) || !colors.length) return '';
   const parsed = parseInt(String(id ?? '').slice(0, 8), 16);
@@ -1671,30 +2136,45 @@ export function sampleSegmentTiles(points, z, stepMOrOut = null, maybeOut = null
 export const sampleSegmentToTiles = sampleSegmentTiles;
 
 const ridgeTileZ15Cache = new WeakMap();
+const hikeTileZ15Cache = new WeakMap();
 
 function sampleSegmentZ15Packed(points, stepM, z15Set) {
   if (!Array.isArray(points) || !points.length) return;
   const maxZ = 15;
-  const getLat = (pt) => (Array.isArray(pt) ? pt[0] : pt.lat);
-  const getLon = (pt) => (Array.isArray(pt) ? pt[1] : pt.lon);
+  const latM = 111320;
+  // If |dLat| <= halfStepDeg and |dLon| <= halfStepDeg, then dM <= sqrt(2) * (stepM/2) < stepM,
+  // guaranteeing steps === 1 without calling Math.cos/Math.hypot.
+  const halfStepDeg = (stepM * 0.5) / latM;
+  const isArr = Array.isArray(points[0]);
   const add = (lat, lon) => {
     const x = lonToX(lon, maxZ);
     const y = latToY(lat, maxZ);
     z15Set.add(((x & 0xFFFF) << 16) | (y & 0xFFFF));
   };
 
-  add(getLat(points[0]), getLon(points[0]));
+  let aLat = isArr ? points[0][0] : points[0].lat;
+  let aLon = isArr ? points[0][1] : points[0].lon;
+  add(aLat, aLon);
+
   for (let i = 1; i < points.length; i++) {
-    const aLat = getLat(points[i - 1]);
-    const aLon = getLon(points[i - 1]);
-    const bLat = getLat(points[i]);
-    const bLon = getLon(points[i]);
-    const dM = distM({ lat: aLat, lon: aLon }, { lat: bLat, lon: bLon });
-    const steps = Math.max(1, Math.ceil(dM / stepM));
-    for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
-      add(aLat + (bLat - aLat) * t, aLon + (bLon - aLon) * t);
+    const pt = points[i];
+    const bLat = isArr ? pt[0] : pt.lat;
+    const bLon = isArr ? pt[1] : pt.lon;
+    const dLat = bLat - aLat;
+    const dLon = bLon - aLon;
+    if (Math.abs(dLat) <= halfStepDeg && Math.abs(dLon) <= halfStepDeg) {
+      add(bLat, bLon);
+    } else {
+      const lonM = latM * Math.cos(aLat * Math.PI / 180);
+      const dM = Math.hypot(dLat * latM, dLon * lonM);
+      const steps = Math.max(1, Math.ceil(dM / stepM));
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        add(aLat + dLat * t, aLon + dLon * t);
+      }
     }
+    aLat = bLat;
+    aLon = bLon;
   }
 }
 
@@ -1721,7 +2201,14 @@ export function computeTileTargetSet(ridgeStatic = null, hikes = [], tileUrlFn =
     for (let i = 0; i < hikes.length; i++) {
       const h = hikes[i];
       const pts = Array.isArray(h) ? h : (h?.coords || []);
-      if (pts.length) sampleSegmentZ15Packed(pts, stepM, z15Set);
+      if (!pts.length) continue;
+      let cachedHike = hikeTileZ15Cache.get(pts);
+      if (!cachedHike) {
+        cachedHike = new Set();
+        sampleSegmentZ15Packed(pts, stepM, cachedHike);
+        hikeTileZ15Cache.set(pts, cachedHike);
+      }
+      for (const packed of cachedHike) z15Set.add(packed);
     }
   }
 
@@ -1759,4 +2246,242 @@ export function computeTileTargetSet(ridgeStatic = null, hikes = [], tileUrlFn =
   }
 
   return expanded;
+}
+
+// ── 7. Zoom-Tiered RDP LOD & Hit-Geometry Helpers ────────────────────────────
+
+export const LOD_EPSILONS = {
+  hit: 0.000025, // ~2.8 m (<= 3 m invariant so z19 deviation stays within +-11 px hit radius)
+  14: 0.000035,  // ~3.9 m (~1 px at z14, Bay Area latitude)
+  12: 0.00013,   // ~14.5 m (~1 px at z12)
+  10: 0.0005,    // ~55.7 m (~1 px at z10)
+};
+
+export function getLodTierForZoom(zoom) {
+  if (zoom <= 10) return 10;
+  if (zoom <= 12) return 12;
+  if (zoom <= 14) return 14;
+  return 'full';
+}
+
+function simplifyRangeRDP(points, epsilonDeg, startIdx, endIdx) {
+  const n = endIdx - startIdx;
+  if (n <= 0) return [];
+  const first = points[startIdx];
+  const isArr = Array.isArray(first);
+
+  if (n === 1) {
+    const lat = isArr ? first[0] : first.lat;
+    const lon = isArr ? first[1] : (first.lon !== undefined ? first.lon : first.lng);
+    return [[lat, lon]];
+  }
+
+  if (n === 2 || !(epsilonDeg > 0)) {
+    const out = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const p = points[startIdx + i];
+      const lat = isArr ? p[0] : p.lat;
+      const lon = isArr ? p[1] : (p.lon !== undefined ? p.lon : p.lng);
+      out[i] = [lat, lon];
+    }
+    return out;
+  }
+
+  const lats = new Float64Array(n);
+  const lons = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = points[startIdx + i];
+    lats[i] = isArr ? p[0] : p.lat;
+    lons[i] = isArr ? p[1] : (p.lon !== undefined ? p.lon : p.lng);
+  }
+
+  const keep = new Uint8Array(n);
+  keep[0] = 1;
+  keep[n - 1] = 1;
+
+  const epsSq = epsilonDeg * epsilonDeg;
+  // Iterative stack (pushing larger sub-interval first bounds stack height to O(log n))
+  const stack = [0, n - 1];
+
+  while (stack.length > 0) {
+    const e = stack.pop();
+    const s = stack.pop();
+    const aLat = lats[s];
+    const aLon = lons[s];
+    const dLat = lats[e] - aLat;
+    const dLon = lons[e] - aLon;
+    const lenSq = dLat * dLat + dLon * dLon;
+
+    let maxDistSq = -1;
+    let maxIdx = s;
+
+    if (lenSq === 0) {
+      for (let i = s + 1; i < e; i++) {
+        const ey = lats[i] - aLat;
+        const ex = lons[i] - aLon;
+        const dSq = ey * ey + ex * ex;
+        if (dSq > maxDistSq) {
+          maxDistSq = dSq;
+          maxIdx = i;
+        }
+      }
+    } else {
+      const invLenSq = 1 / lenSq;
+      for (let i = s + 1; i < e; i++) {
+        const py = lats[i] - aLat;
+        const px = lons[i] - aLon;
+        let t = (py * dLat + px * dLon) * invLenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const ey = py - t * dLat;
+        const ex = px - t * dLon;
+        const dSq = ey * ey + ex * ex;
+        if (dSq > maxDistSq) {
+          maxDistSq = dSq;
+          maxIdx = i;
+        }
+      }
+    }
+
+    if (maxDistSq > epsSq) {
+      keep[maxIdx] = 1;
+      const leftLen = maxIdx - s;
+      const rightLen = e - maxIdx;
+      if (leftLen > 1 && rightLen > 1) {
+        if (leftLen >= rightLen) {
+          stack.push(s, maxIdx, maxIdx, e);
+        } else {
+          stack.push(maxIdx, e, s, maxIdx);
+        }
+      } else if (leftLen > 1) {
+        stack.push(s, maxIdx);
+      } else if (rightLen > 1) {
+        stack.push(maxIdx, e);
+      }
+    }
+  }
+
+  let kept = 0;
+  for (let i = 0; i < n; i++) kept += keep[i];
+  const out = new Array(kept);
+  for (let i = 0, j = 0; i < n; i++) {
+    if (keep[i]) out[j++] = [lats[i], lons[i]];
+  }
+  return out;
+}
+
+export function simplifyPointsRDP(points, epsilonDeg) {
+  if (!Array.isArray(points) || !points.length) return [];
+  return simplifyRangeRDP(points, epsilonDeg, 0, points.length);
+}
+
+export function simplifyRunSlice(ll, start, end, epsilonDeg) {
+  if (!Array.isArray(ll) || !ll.length) return [];
+  const s = Math.max(0, start | 0);
+  const e = Math.min(ll.length, (end | 0) + 2);
+  if (s >= e) return [];
+  return simplifyRangeRDP(ll, epsilonDeg, s, e);
+}
+
+export function buildTrackLOD(coords) {
+  if (!Array.isArray(coords) || !coords.length) {
+    return {
+      fullLL: [],
+      hitLL: [],
+      tiers: { 10: [], 12: [], 14: [], full: [] },
+      bounds: null,
+    };
+  }
+
+  const n = coords.length;
+  const isArr = Array.isArray(coords[0]);
+  const fullLL = new Array(n);
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const c = coords[i];
+    const lat = isArr ? c[0] : c.lat;
+    const lon = isArr ? c[1] : (c.lon !== undefined ? c.lon : c.lng);
+    fullLL[i] = [lat, lon];
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+  }
+
+  const hitLL = simplifyPointsRDP(fullLL, LOD_EPSILONS.hit);
+  const t14 = simplifyPointsRDP(fullLL, LOD_EPSILONS[14]);
+  const t12 = simplifyPointsRDP(t14, LOD_EPSILONS[12]);
+  const t10 = simplifyPointsRDP(t12, LOD_EPSILONS[10]);
+
+  return {
+    fullLL,
+    hitLL,
+    tiers: { 10: t10, 12: t12, 14: t14, full: fullLL },
+    bounds: [[minLat, minLon], [maxLat, maxLon]],
+  };
+}
+
+export function buildRidgeLOD(ridgeSegments) {
+  if (!Array.isArray(ridgeSegments) || !ridgeSegments.length) {
+    return {
+      tiers: { 10: [], 12: [], 14: [], full: [] },
+      segBounds: [],
+    };
+  }
+
+  const count = ridgeSegments.length;
+  const full = new Array(count);
+  const t14 = new Array(count);
+  const t12 = new Array(count);
+  const t10 = new Array(count);
+  const segBounds = new Array(count);
+
+  for (let s = 0; s < count; s++) {
+    const seg = ridgeSegments[s];
+    if (!Array.isArray(seg) || !seg.length) {
+      full[s] = [];
+      t14[s] = [];
+      t12[s] = [];
+      t10[s] = [];
+      segBounds[s] = [Infinity, Infinity, -Infinity, -Infinity];
+      continue;
+    }
+
+    const isArr = Array.isArray(seg[0]);
+    const fullSeg = new Array(seg.length);
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLon = Infinity;
+    let maxLon = -Infinity;
+
+    for (let i = 0; i < seg.length; i++) {
+      const p = seg[i];
+      const lat = isArr ? p[0] : p.lat;
+      const lon = isArr ? p[1] : (p.lon !== undefined ? p.lon : p.lng);
+      fullSeg[i] = [lat, lon];
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+    }
+
+    const s14 = simplifyPointsRDP(fullSeg, LOD_EPSILONS[14]);
+    const s12 = simplifyPointsRDP(s14, LOD_EPSILONS[12]);
+    const s10 = simplifyPointsRDP(s12, LOD_EPSILONS[10]);
+
+    full[s] = fullSeg;
+    t14[s] = s14;
+    t12[s] = s12;
+    t10[s] = s10;
+    segBounds[s] = [minLat, minLon, maxLat, maxLon];
+  }
+
+  return {
+    tiers: { 10: t10, 12: t12, 14: t14, full },
+    segBounds,
+  };
 }

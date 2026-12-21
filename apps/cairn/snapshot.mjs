@@ -123,13 +123,196 @@ export function unpackPoints(packed) {
   return out;
 }
 
+function packedPointsLength(packed) {
+  if (!packed || !Array.isArray(packed.lats)) return 0;
+  let total = 0;
+  for (let c = 0; c < packed.lats.length; c++) {
+    const ch = packed.lats[c];
+    if (Array.isArray(ch)) total += ch.length;
+  }
+  return total;
+}
+
+// One-pass reconstruction directly from `pointsPacked` integer deltas into
+// `[{ lat, lon, ele }, …]` without allocating intermediate `[lat, lon, ele]`
+// arrays. Applies the exact same input validation and hardening rules as
+// `unpackPoints`.
+export function unpackPointsToCoords(packed) {
+  if (!packed || !Array.isArray(packed.lats)) return [];
+  const scale = (typeof packed.scale === 'number' && Number.isFinite(packed.scale) && packed.scale > 0)
+    ? packed.scale
+    : PACKED_SCALE;
+  const latChunks = packed.lats;
+  const lonChunks = packed.lons;
+  const eleChunks = packed.eles;
+  let total = 0;
+  for (let c = 0; c < latChunks.length; c++) {
+    const lats = latChunks[c];
+    if (Array.isArray(lats)) total += lats.length;
+  }
+  if (total === 0) return [];
+  const out = new Array(total);
+  let idx = 0;
+  for (let c = 0; c < latChunks.length; c++) {
+    const lats = latChunks[c];
+    if (!Array.isArray(lats) || lats.length === 0) continue;
+    const lons = lonChunks?.[c];
+    const hasLon = Array.isArray(lons);
+    const eles = eleChunks?.[c];
+    const hasEle = Array.isArray(eles);
+    let lat = Number.isFinite(lats[0]) ? lats[0] : 0;
+    let lon = (hasLon && Number.isFinite(lons[0])) ? lons[0] : 0;
+    let ele = (hasEle && Number.isFinite(eles[0])) ? eles[0] : 0;
+    out[idx++] = { lat: lat / scale, lon: lon / scale, ele };
+    for (let i = 1; i < lats.length; i++) {
+      const dLat = lats[i];
+      lat += Number.isFinite(dLat) ? dLat : 0;
+      if (hasLon) {
+        const dLon = lons[i];
+        lon += Number.isFinite(dLon) ? dLon : 0;
+      }
+      if (hasEle) {
+        const dEle = eles[i];
+        ele += Number.isFinite(dEle) ? dEle : 0;
+      }
+      out[idx++] = { lat: lat / scale, lon: lon / scale, ele };
+    }
+  }
+  return out;
+}
+
+function isPackedObject(p) {
+  return !!(p && typeof p === 'object' && !Array.isArray(p) && Array.isArray(p.lats));
+}
+
+function getBlobPacked(blobMap, ref) {
+  if (!blobMap || typeof ref !== 'string' || !ref) return null;
+  const val = blobMap instanceof Map
+    ? blobMap.get(ref)
+    : (typeof blobMap === 'object' && Object.hasOwn(blobMap, ref) ? blobMap[ref] : null);
+  return isPackedObject(val) ? val : null;
+}
+
+function extractPackedFromAddOp(op) {
+  const d = (op && op.data) || {};
+  const pp = d.pointsPacked;
+  if (pp && pp.v === PACKED_VERSION && Array.isArray(pp.lats) && Array.isArray(pp.lons)) {
+    return {
+      pointsPacked: pp,
+      rawMeta: d.meta && typeof d.meta === 'object' ? d.meta : {},
+    };
+  }
+  const payload = readOpPayload(op);
+  return {
+    pointsPacked: packPoints(payload.points),
+    rawMeta: payload.meta,
+  };
+}
+
 // Read a snapshot live entry's track regardless of which on-disk shape it
-// was written in (pointsPacked or legacy points). Returned as the
-// flat-pair [[lat, lon, ele], …] form that hydrateHike expects.
-export function readSnapshotPoints(entry) {
-  if (entry && entry.pointsPacked) return unpackPoints(entry.pointsPacked);
-  if (entry && Array.isArray(entry.points)) return entry.points;
+// was written in (pointsPacked, externalized blobRef, or legacy points).
+// Returned as the flat-pair [[lat, lon, ele], …] form that hydrateHike expects.
+export function readSnapshotPoints(entry, blobMap = null) {
+  if (!entry) return [];
+  if (entry.pointsPacked) return unpackPoints(entry.pointsPacked);
+  if (typeof entry.blobRef === 'string' && entry.blobRef) {
+    const packed = getBlobPacked(blobMap, entry.blobRef);
+    return packed ? unpackPoints(packed) : [];
+  }
+  if (Array.isArray(entry.points)) return entry.points;
   return [];
+}
+
+// Return an array of unique blobRef strings referenced by `snapshot.live`
+// entries (that lack inline `pointsPacked`) which are not present in `blobMap`.
+// When `ops` is provided, entities deleted by uncovered `delete-hike` ops
+// (and not subsequently re-added by a later `add-hike` in `replayOrder`) are
+// excluded so deleted hikes do not trigger redundant blob downloads.
+export function findMissingBlobRefs(snapshot, blobMap = null, ops = null) {
+  const live = (snapshot && snapshot.live) || {};
+  let deletedIds = null;
+  if (Array.isArray(ops) && ops.length > 0) {
+    deletedIds = new Set();
+    const relevant = [];
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i];
+      if (!op || (op.op !== 'delete-hike' && op.op !== 'add-hike')) continue;
+      if (!isValidEntityId(op.entityId)) continue;
+      if (isOpCoveredBySnapshot(op, snapshot)) continue;
+      const snapLiveTs = (Object.hasOwn(live, op.entityId) && typeof live[op.entityId]?.ts === 'number')
+        ? live[op.entityId].ts
+        : -Infinity;
+      if ((op.ts || 0) < snapLiveTs) continue;
+      relevant.push(op);
+    }
+    relevant.sort(replayOrder);
+    for (let i = 0; i < relevant.length; i++) {
+      const op = relevant[i];
+      if (op.op === 'delete-hike') {
+        deletedIds.add(op.entityId);
+      } else if (op.op === 'add-hike') {
+        deletedIds.delete(op.entityId);
+      }
+    }
+  }
+  const missing = new Set();
+  for (const [id, entry] of Object.entries(live)) {
+    if (!isValidEntityId(id) || !entry) continue;
+    if (deletedIds && deletedIds.has(id)) continue;
+    if (entry.pointsPacked) continue;
+    const ref = entry.blobRef;
+    if (typeof ref !== 'string' || !ref) continue;
+    const present = blobMap instanceof Set
+      ? blobMap.has(ref)
+      : getBlobPacked(blobMap, ref) !== null;
+    if (!present) missing.add(ref);
+  }
+  return [...missing];
+}
+
+// Collect `{ ref, pointsPacked }` pairs that need to exist in remote blobs
+// before compaction externalizes them: inspects both existing inline
+// `snapshot.live` entries (`pointsPacked` or legacy `points`) and uncovered
+// `add-hike` / `delete-hike` ops with `op.ts <= upToTs` (excluding entities
+// deleted before `upToTs`).
+export function collectBlobsToExternalize(snapshot, ops, upToTs) {
+  const live = (snapshot && snapshot.live) || {};
+  const hasCutoff = typeof upToTs === 'number' && Number.isFinite(upToTs);
+  const pending = new Map();
+
+  for (const [id, entry] of Object.entries(live)) {
+    if (!isValidEntityId(id) || !entry) continue;
+    if (entry.pointsPacked) {
+      const pp = entry.pointsPacked;
+      const packed = (pp.v === PACKED_VERSION && Array.isArray(pp.lats) && Array.isArray(pp.lons))
+        ? pp
+        : packPoints(unpackPoints(pp));
+      pending.set(id, { ref: id, pointsPacked: packed });
+    } else if (!entry.blobRef && Array.isArray(entry.points)) {
+      pending.set(id, { ref: id, pointsPacked: packPoints(entry.points) });
+    }
+  }
+
+  const eligible = [...(ops || [])]
+    .filter((op) =>
+      op &&
+      typeof op.ts === 'number' &&
+      !isOpCoveredBySnapshot(op, snapshot) &&
+      (!hasCutoff || op.ts <= upToTs)
+    )
+    .sort(replayOrder);
+
+  for (const op of eligible) {
+    if (!isValidEntityId(op.entityId)) continue;
+    if (op.op === 'add-hike') {
+      const { pointsPacked } = extractPackedFromAddOp(op);
+      pending.set(op.entityId, { ref: op.entityId, pointsPacked });
+    } else if (op.op === 'delete-hike') {
+      pending.delete(op.entityId);
+    }
+  }
+
+  return Array.from(pending.values());
 }
 
 // Return an op's payload in `{ points, meta }` form regardless of which
@@ -221,11 +404,38 @@ export function isOpCoveredBySnapshot(op, snap) {
 // Fold `ops` into `base` and return a new snapshot. Ops are sorted by
 // (ts, opId) so add-then-delete (or delete-then-readd) pairs in the same
 // batch resolve to the final state.
-export function absorbIntoSnapshot(base, ops) {
+//
+// Optional `upToTs` restricts absorption to ops with `ts <= upToTs`.
+// Optional `opts.externalizedBlobs` (a Set<string> of verified uploaded
+// entityId refs) writes matching live entries — both newly absorbed and
+// existing inline entries — as `{ blobRef: entityId, meta, ts, metaTs }`
+// without `pointsPacked`. Entries not in `externalizedBlobs` retain inline
+// `pointsPacked`. Also accepts `absorbIntoSnapshot(base, ops, opts)`.
+export function absorbIntoSnapshot(base, ops, upToTs, opts = {}) {
+  let cutoff = upToTs;
+  let options = opts;
+  if (cutoff && typeof cutoff === 'object') {
+    options = cutoff;
+    cutoff = undefined;
+  }
+  const hasCutoff = typeof cutoff === 'number' && Number.isFinite(cutoff);
+  const rawExt = options && options.externalizedBlobs;
+  const externalized = rawExt instanceof Set
+    ? rawExt
+    : (Array.isArray(rawExt) ? new Set(rawExt) : null);
+
   const live = {};
   for (const [id, entry] of Object.entries((base && base.live) || {})) {
     if (!isValidEntityId(id)) continue;
-    if (entry && !entry.pointsPacked && Array.isArray(entry.points)) {
+    if (entry && externalized && externalized.has(id) && (entry.pointsPacked || Array.isArray(entry.points))) {
+      const ext = {
+        blobRef: id,
+        meta: pickAllowedMeta(entry.meta, null, false),
+      };
+      if (typeof entry.ts === 'number') ext.ts = entry.ts;
+      if (typeof entry.metaTs === 'number') ext.metaTs = entry.metaTs;
+      live[id] = ext;
+    } else if (entry && !entry.pointsPacked && !entry.blobRef && Array.isArray(entry.points)) {
       const migrated = {
         pointsPacked: packPoints(entry.points),
         meta: pickAllowedMeta(entry.meta, null, false),
@@ -242,30 +452,34 @@ export function absorbIntoSnapshot(base, ops) {
     if (isValidEntityId(id)) tombstones[id] = ts;
   }
   let maxTs = (base && base.lastCompactedTs) || 0;
-  const sorted = [...(ops || [])].filter(Boolean).sort(replayOrder);
+  const sorted = [...(ops || [])]
+    .filter((op) => op && (!hasCutoff || (op.ts || 0) <= cutoff))
+    .sort(replayOrder);
   for (const op of sorted) {
     if (typeof op.ts === 'number' && op.ts > maxTs) maxTs = op.ts;
     if (!isValidEntityId(op.entityId)) continue;
     switch (op.op) {
       case 'add-hike': {
-        const d = (op && op.data) || {};
-        const pp = d.pointsPacked;
-        let pointsPacked;
-        let rawMeta;
-        if (pp && pp.v === PACKED_VERSION && Array.isArray(pp.lats) && Array.isArray(pp.lons)) {
-          pointsPacked = pp;
-          rawMeta = d.meta && typeof d.meta === 'object' ? d.meta : {};
+        if (externalized && externalized.has(op.entityId)) {
+          const d = (op && op.data) || {};
+          const rawMeta = (d.pointsPacked !== undefined || d.meta !== undefined || d.points !== undefined)
+            ? (d.meta && typeof d.meta === 'object' ? d.meta : {})
+            : readOpPayload(op).meta;
+          live[op.entityId] = {
+            blobRef: op.entityId,
+            meta: pickAllowedMeta(rawMeta, null, false),
+            ts: op.ts,
+            metaTs: op.ts,
+          };
         } else {
-          const payload = readOpPayload(op);
-          pointsPacked = packPoints(payload.points);
-          rawMeta = payload.meta;
+          const { pointsPacked, rawMeta } = extractPackedFromAddOp(op);
+          live[op.entityId] = {
+            pointsPacked,
+            meta: pickAllowedMeta(rawMeta, null, false),
+            ts: op.ts,
+            metaTs: op.ts,
+          };
         }
-        live[op.entityId] = {
-          pointsPacked,
-          meta: pickAllowedMeta(rawMeta, null, false),
-          ts: op.ts,
-          metaTs: op.ts,
-        };
         delete tombstones[op.entityId];
         break;
       }
@@ -373,26 +587,31 @@ export async function computeHikeId(coordsObjArray) {
 
 // Flatten a snapshot live entry or op payload into the { id, name, date,
 // dateMs, distKm, elevGain, snapped, notes, coords } shape that the render layer
-// expects. Optional `existingCoordsMap` reuses already-decoded `{lat,lon,ele}`
-// arrays for `id` so metadata edits / deletes don't re-unpack immutable tracks.
-export function hydrateHike(id, points, meta = {}, existingCoordsMap = null) {
+// expects. `pointsOrPacked` may be a `pointsPacked` object (unpacked directly in
+// one pass via `unpackPointsToCoords`), a flat `[[lat, lon, ele], …]` array, or
+// null when reusing cached coords. Optional `existingCoordsMap` reuses
+// already-decoded `{lat,lon,ele}` arrays for `id` so metadata edits / deletes
+// don't re-unpack immutable tracks.
+export function hydrateHike(id, pointsOrPacked, meta = {}, existingCoordsMap = null) {
   const m = meta || {};
   const t = m.date ? Date.parse(m.date) : NaN;
+  const isPacked = isPackedObject(pointsOrPacked);
   let coords = null;
   if (existingCoordsMap) {
     const cached = existingCoordsMap instanceof Map
       ? existingCoordsMap.get(id)
       : (Object.hasOwn(existingCoordsMap, id) ? existingCoordsMap[id] : null);
-    if (
-      Array.isArray(cached) &&
-      cached.length > 0 &&
-      (!Array.isArray(points) || points.length === 0 || cached.length === points.length)
-    ) {
-      coords = cached;
+    if (Array.isArray(cached) && cached.length > 0) {
+      const ptsLen = isPacked
+        ? packedPointsLength(pointsOrPacked)
+        : (Array.isArray(pointsOrPacked) ? pointsOrPacked.length : 0);
+      if (ptsLen === 0 || cached.length === ptsLen) {
+        coords = cached;
+      }
     }
   }
   if (!coords) {
-    coords = denormalizeCoords(points || []);
+    coords = isPacked ? unpackPointsToCoords(pointsOrPacked) : denormalizeCoords(pointsOrPacked || []);
   }
   return {
     id,
@@ -408,27 +627,30 @@ export function hydrateHike(id, points, meta = {}, existingCoordsMap = null) {
 }
 
 // Replay ops in ts order into the target hikes array, seeded from the
-// snapshot's live map. Supports both `materializeInto(target, snapshot, ops)`
-// and `materializeInto(target, { snapshot, ops, existingCoords })`.
-export function materializeInto(target, snapshotOrOpts = null, opsArg = []) {
+// snapshot's live map. Supports both `materializeInto(target, snapshot, ops, blobMap)`
+// and `materializeInto(target, { snapshot, ops, existingCoords, blobMap })`.
+export function materializeInto(target, snapshotOrOpts = null, opsArg = [], blobMapArg = null) {
   if (!Array.isArray(target)) return [];
   let snapshot = null;
   let ops = [];
   let existingCoords = null;
+  let blobMap = null;
   if (
     snapshotOrOpts &&
     typeof snapshotOrOpts === 'object' &&
     !Array.isArray(snapshotOrOpts) &&
-    ('snapshot' in snapshotOrOpts || 'ops' in snapshotOrOpts || 'existingCoords' in snapshotOrOpts) &&
+    ('snapshot' in snapshotOrOpts || 'ops' in snapshotOrOpts || 'existingCoords' in snapshotOrOpts || 'blobMap' in snapshotOrOpts) &&
     !('live' in snapshotOrOpts) &&
     !('lastCompactedTs' in snapshotOrOpts)
   ) {
     snapshot = snapshotOrOpts.snapshot || null;
     ops = Array.isArray(snapshotOrOpts.ops) ? snapshotOrOpts.ops : [];
     existingCoords = snapshotOrOpts.existingCoords || null;
+    blobMap = snapshotOrOpts.blobMap || null;
   } else {
     snapshot = snapshotOrOpts;
     ops = Array.isArray(opsArg) ? opsArg : [];
+    blobMap = blobMapArg || null;
   }
 
   const coordsMap = new Map();
@@ -459,13 +681,31 @@ export function materializeInto(target, snapshotOrOpts = null, opsArg = []) {
 
   for (const [id, state] of Object.entries(live)) {
     if (!isValidEntityId(id) || !state) continue;
-    const expectedLen = state.pointsPacked
-      ? state.pointsPacked.lats?.reduce((s, c) => s + (c?.length || 0), 0)
-      : (Array.isArray(state.points) ? state.points.length : -1);
+    const hasPacked = isPackedObject(state.pointsPacked);
+    const hasBlobRef = !hasPacked && !state.pointsPacked && typeof state.blobRef === 'string' && state.blobRef.length > 0;
+    const blobPacked = hasBlobRef ? getBlobPacked(blobMap, state.blobRef) : null;
+    const resolvedPacked = hasPacked ? state.pointsPacked : blobPacked;
+    const expectedLen = resolvedPacked
+      ? packedPointsLength(resolvedPacked)
+      : (state.pointsPacked
+        ? 0
+        : (hasBlobRef ? -1 : (Array.isArray(state.points) ? state.points.length : -1)));
     const cached = coordsMap.get(id);
     const canReuse = Array.isArray(cached) && cached.length > 0 && (expectedLen < 0 || cached.length === expectedLen);
-    const pts = canReuse ? null : readSnapshotPoints(state);
+    let pts;
+    if (canReuse) {
+      pts = null;
+    } else if (resolvedPacked) {
+      pts = resolvedPacked;
+    } else if (hasBlobRef) {
+      pts = [];
+    } else {
+      pts = readSnapshotPoints(state, blobMap);
+    }
     const hydrated = hydrateHike(id, pts, state.meta || {}, canReuse ? coordsMap : null);
+    if (hasBlobRef && !blobPacked && hydrated.coords.length === 0) {
+      hydrated._blobPending = true;
+    }
     if (hydrated.coords.length > 0 && !coordsMap.has(id)) {
       coordsMap.set(id, hydrated.coords);
     }
@@ -489,9 +729,12 @@ export function materializeInto(target, snapshotOrOpts = null, opsArg = []) {
 
     if (op.op === 'add-hike') {
       const d = (op && op.data) || {};
-      const expectedLen = d.pointsPacked
-        ? d.pointsPacked.lats?.reduce((s, c) => s + (c?.length || 0), 0)
-        : (Array.isArray(d.points) ? d.points.length : (Array.isArray(d.coords) ? d.coords.length : -1));
+      const hasPacked = !!(d.pointsPacked && Array.isArray(d.pointsPacked.lats));
+      const expectedLen = hasPacked
+        ? packedPointsLength(d.pointsPacked)
+        : (d.pointsPacked
+          ? 0
+          : (Array.isArray(d.points) ? d.points.length : (Array.isArray(d.coords) ? d.coords.length : -1)));
       const cached = coordsMap.get(op.entityId);
       const canReuse = Array.isArray(cached) && cached.length > 0 && (expectedLen < 0 || cached.length === expectedLen);
       let pts = null;
@@ -503,6 +746,9 @@ export function materializeInto(target, snapshotOrOpts = null, opsArg = []) {
           const { coords: _c, ...restMeta } = d;
           meta = restMeta;
         }
+      } else if (hasPacked) {
+        pts = d.pointsPacked;
+        meta = d.meta && typeof d.meta === 'object' ? d.meta : {};
       } else {
         const payload = readOpPayload(op);
         pts = payload.points;
