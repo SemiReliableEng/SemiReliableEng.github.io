@@ -1558,6 +1558,79 @@ function extendBbox(bbox, lat, lon) {
   return bbox;
 }
 
+export function bboxesIntersect(a, b) {
+  if (!a || !b) return false;
+  return a.maxLat >= b.minLat && a.minLat <= b.maxLat &&
+         a.maxLon >= b.minLon && a.minLon <= b.maxLon;
+}
+
+function segmentIntersectsBounds(x0, y0, x1, y1, minX, maxX, minY, maxY) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  let t0 = 0;
+  let t1 = 1;
+  // Liang-Barsky parametric clipping against [minX, maxX] x [minY, maxY]
+  const p0 = -dx, q0 = x0 - minX;
+  const p1 =  dx, q1 = maxX - x0;
+  const p2 = -dy, q2 = y0 - minY;
+  const p3 =  dy, q3 = maxY - y0;
+  const ps = [p0, p1, p2, p3];
+  const qs = [q0, q1, q2, q3];
+  for (let i = 0; i < 4; i++) {
+    const p = ps[i];
+    const q = qs[i];
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+export function polylineIntersectsBounds(coords, bounds) {
+  if (!Array.isArray(coords) || !coords.length || !bounds) return false;
+  const { minLat, maxLat, minLon, maxLon } = bounds;
+  if (!Number.isFinite(minLat) || !Number.isFinite(maxLat) ||
+      !Number.isFinite(minLon) || !Number.isFinite(maxLon)) {
+    return false;
+  }
+  const first = coords[0];
+  let prevLat = Array.isArray(first) ? first[0] : first?.lat;
+  let prevLon = Array.isArray(first) ? first[1] : first?.lon;
+  if (Number.isFinite(prevLat) && Number.isFinite(prevLon) &&
+      prevLat >= minLat && prevLat <= maxLat && prevLon >= minLon && prevLon <= maxLon) {
+    return true;
+  }
+  for (let i = 1; i < coords.length; i++) {
+    const pt = coords[i];
+    const lat = Array.isArray(pt) ? pt[0] : pt?.lat;
+    const lon = Array.isArray(pt) ? pt[1] : pt?.lon;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      prevLat = lat;
+      prevLon = lon;
+      continue;
+    }
+    if (lat >= minLat && lat <= maxLat && lon >= minLon && lon <= maxLon) {
+      return true;
+    }
+    if (Number.isFinite(prevLat) && Number.isFinite(prevLon) &&
+        segmentIntersectsBounds(prevLon, prevLat, lon, lat, minLon, maxLon, minLat, maxLat)) {
+      return true;
+    }
+    prevLat = lat;
+    prevLon = lon;
+  }
+  return false;
+}
+
 function findLocalEdgeForSample(edgeSampleOffsets, eBase, edgeCount, sampleIdx) {
   let lo = 0;
   let hi = edgeCount - 1;
