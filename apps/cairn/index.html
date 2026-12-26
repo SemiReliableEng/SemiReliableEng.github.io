@@ -863,6 +863,9 @@ import {
   computeTileTargetSet as computeTileTargetSetGeo,
 } from './geo.mjs';
 import { createTilePrefetcher } from './tile-prefetch.mjs';
+import { createElevChart } from './elev-chart.mjs';
+import { createMapTools } from './map-tools.mjs';
+import { createRidgeUI } from './ridge-ui.mjs';
 import {
   esc,
   formatGoogleMapsUrl,
@@ -905,14 +908,13 @@ const APP_NAME = 'cairn';
 // Bumped on every UI change that also bumps sw.js CACHE. Rendered on the
 // settings page alongside the active SW's CACHE (when they diverge),
 // which is the tell for "the SW is serving stale HTML on this device".
-const APP_VERSION = 'cairn-v53';
+const APP_VERSION = 'cairn-v54';
 const OPS_KEY = 'cairn_ops';
 const DEVICE_ID_KEY = 'cairn_device_id';
 const SETTINGS_KEY = 'cairn_gh_settings';
 const UNITS_KEY = 'cairn_units';
 const RIDGE_KEY = 'cairn_ridge_visible';
 const SNAPSHOT_KEY = 'cairn_snapshot';
-const SECTION_DONE_PCT = 98;
 // SNAPSHOT_SHA_KEY, COMPACT_SLOT_KEY, LAST_COMPACTION_KEY all live in the
 // sync-glue module block below, where they're the only code that touches them.
 // One-time clean-up of the pre-op-log snapshot key. Safe to leave in: no-op once removed.
@@ -985,13 +987,8 @@ let ridgeTotalKm = null;
 let ridgeLayer = null;
 let ridgeBaseLine = null;
 let ridgeTopLine = null;
-let ridgeHighlightLayer = null;
-let ridgePopup = null;
 let ridgeDetail = null;
-let ridgeSectionMap = new Map();
 let lastCoverageKey = null;
-let ridgeSidebarDirty = true;
-let selectedRidgeSectionId = null;
 let ridgeVisible = false;
 let ridgeFilterOn = false;
 let ridgeCoverageKm = null;
@@ -1008,9 +1005,7 @@ let inViewFilterOn = false;
 let inViewBounds = null;
 let programmaticMoveUntil = 0;
 let inViewMoveTimer = null;
-let lastLocatedLatLng = null;
 const hikes = [];
-let elevChart = null;
 
 function getTrackLOD(pts) {
   if (!pts || !pts.length) return null;
@@ -1051,10 +1046,7 @@ function setUnits(u) {
     const h = hikes[idx];
     if (h) hikePopup.setContent(popupHTML(h, idx));
   }
-  if (ridgePopup && map.hasLayer(ridgePopup) && selectedRidgeSectionId) {
-    const sec = ridgeSectionMap.get(selectedRidgeSectionId);
-    if (sec) ridgePopup.setContent(ridgeSectionPopupHTML(sec));
-  }
+  refreshOpenRidgePopup();
   if (ridgeTopLine && typeof ridgeTopLine.getPopup === 'function' && ridgeTopLine.getPopup() && ridgeTotalKm !== null) {
     ridgeTopLine.setPopupContent(ridgePopupHTML());
   }
@@ -1328,7 +1320,7 @@ async function toggleRidgeTrail(on) {
     cancelRidgeClassification();
     closeRidgePopup();
     if (ridgeLayer && map.hasLayer(ridgeLayer)) map.removeLayer(ridgeLayer);
-    if (ridgeHighlightLayer) { map.removeLayer(ridgeHighlightLayer); ridgeHighlightLayer = null; }
+    clearRidgeHighlight();
     setRidgeStatus('');
     renderAll();
     return;
@@ -1435,273 +1427,58 @@ async function loadRidgeCacheForCurrentData() {
   return ridgeCacheLoadPromise;
 }
 
-function ridgePopupHTML() {
-  return `<div style="font-family:'Playfair Display',serif;font-size:13px;color:#2c2416">Bay Area Ridge Trail</div>
-     <div style="font-size:11px;color:#6b5e4a;margin-top:3px">${dispDist(ridgeTotalKm)} total · ${ridgeSegments.length} segments</div>`;
-}
-
 function coverageFingerprint() {
   return hikes.map(h => h.id + (h.snapped ? ':s' : '')).join('|');
 }
 
-function indexRidgeDetail(detail) {
-  const sections = detail?.sections || [];
-  for (const sec of sections) {
-    sec._searchText = [sec.name, sec.county, sec.region, sec.parkManagers, sec.permit]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-  }
-  ridgeSectionMap = new Map(sections.map(s => [s.id, s]));
-}
-
-
-function closeRidgePopup({ clearSelection = true } = {}) {
-  if (ridgePopup) {
-    const prev = ridgePopup;
-    ridgePopup = null;
-    if (map.hasLayer(prev)) map.closePopup(prev);
-  }
-  if (clearSelection && selectedRidgeSectionId) {
-    selectRidgeSection(null);
-  }
-}
-
-function ridgeSectionPopupHTML(sec) {
-  if (!sec) return '';
-  const pct = Math.min(100, Math.max(0, Number(sec.pct) || 0));
-  const isDone = pct >= SECTION_DONE_PCT;
-  const subText = [sec.county, sec.region].filter(Boolean).join(' · ');
-
-  const badges = [];
-  if (sec.permit) {
-    badges.push(`<span class="ridge-badge ridge-badge-permit">${esc(sec.permit)}</span>`);
-  }
-  const extraTypes = (sec.trailTypes || []).filter(t => t && t !== 'Primary' && !(t === 'Restricted' && sec.permit));
-  if (sec.restricted && !sec.permit && !extraTypes.includes('Restricted')) {
-    extraTypes.push('Restricted');
-  }
-  for (const t of extraTypes) {
-    badges.push(`<span class="ridge-badge ridge-badge-type">${esc(t)}</span>`);
-  }
-
-  const alltrailsUrl = safeHttpUrl(sec.alltrailsUrl, ['alltrails.com']);
-  const exploreUrl = safeHttpUrl(formatAllTrailsExploreUrl(sec.uncoveredBbox || sec.bbox), ['alltrails.com']);
-  const brtUrl = safeHttpUrl(sec.brtUrl, ['ridgetrail.org']);
-
-  const ctas = [];
-  if (alltrailsUrl) {
-    ctas.push(`<a class="ridge-cta ridge-cta-primary" href="${esc(alltrailsUrl)}" target="_blank" rel="noopener noreferrer">AllTrails Route ↗</a>`);
-  }
-  if (exploreUrl) {
-    const cls = alltrailsUrl ? 'ridge-cta ridge-cta-secondary' : 'ridge-cta ridge-cta-primary';
-    ctas.push(`<a class="${cls}" href="${esc(exploreUrl)}" target="_blank" rel="noopener noreferrer">Explore Area on AllTrails ↗</a>`);
-  }
-
-  const links = [];
-  if (brtUrl) {
-    links.push(`<a href="${esc(brtUrl)}" target="_blank" rel="noopener noreferrer">Ridge Trail Guide ↗</a>`);
-  }
-  if (sec.endpoints?.start) {
-    const startUrl = formatGoogleMapsUrl(sec.endpoints.start.lat, sec.endpoints.start.lon);
-    if (startUrl) {
-      links.push(`<a href="${esc(startUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(sec.name)} start in Google Maps">Start ↗</a>`);
-    }
-  }
-  if (sec.endpoints?.end) {
-    const endUrl = formatGoogleMapsUrl(sec.endpoints.end.lat, sec.endpoints.end.lon);
-    if (endUrl) {
-      links.push(`<a href="${esc(endUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(sec.name)} end in Google Maps">End ↗</a>`);
-    }
-  }
-
-  const rightStat = isDone
-    ? `<span class="ridge-popup-done">Completed ✓</span>`
-    : `<span class="ridge-popup-left">${dispDist(sec.uncoveredKm)} left</span>`;
-
-  return `<div class="popup-name">${esc(sec.name)}</div>
-    ${subText ? `<div class="ridge-popup-sub">${esc(subText)}</div>` : ''}
-    ${badges.length ? `<div class="ridge-badges">${badges.join('')}</div>` : ''}
-    <div class="ridge-popup-bar-bg"><div class="ridge-popup-bar-fill${isDone ? ' done' : ''}" style="width:${pct.toFixed(1)}%"></div></div>
-    <div class="ridge-popup-stats">
-      <span class="ridge-popup-cov">${rawDist(sec.coveredKm).toFixed(1)}/${dispDist(sec.totalKm)} (${Math.round(pct)}%)</span>
-      ${rightStat}
-    </div>
-    ${ctas.length ? `<div class="ridge-cta-stack">${ctas.join('')}</div>` : ''}
-    ${links.length ? `<div class="ridge-meta-links">${links.join('')}</div>` : ''}`;
-}
-
-function getRidgeSectionAnchor(sec) {
-  if (!sec) return null;
-  if (sec.uncoveredRuns && sec.uncoveredRuns.length) {
-    let best = sec.uncoveredRuns[0];
-    for (const r of sec.uncoveredRuns) {
-      if (r.lengthKm > best.lengthKm) best = r;
-    }
-    if (best.coords && best.coords.length) {
-      const mid = best.coords[Math.floor(best.coords.length / 2)];
-      return L.latLng(mid[0], mid[1]);
-    }
-  }
-  if (sec.coveredRuns && sec.coveredRuns.length) {
-    const c0 = sec.coveredRuns[0];
-    if (c0.length) {
-      const mid = c0[Math.floor(c0.length / 2)];
-      return L.latLng(mid[0], mid[1]);
-    }
-  }
-  if (sec.center) return L.latLng(sec.center.lat, sec.center.lon);
-  return null;
-}
-
-function updateRidgeSelectionHighlight() {
-  if (ridgeHighlightLayer) {
-    map.removeLayer(ridgeHighlightLayer);
-    ridgeHighlightLayer = null;
-  }
-  if (!ridgeVisible || !selectedRidgeSectionId || !ridgeSegments) return;
-  const sec = ridgeSectionMap.get(selectedRidgeSectionId);
-  if (!sec) return;
-
-  const layers = [];
-  const covCoords = (sec.coveredRuns || []).filter(c => c.length >= 2);
-  const uncovCoords = (sec.uncoveredRuns || []).map(r => r.coords).filter(c => c.length >= 2);
-  if (covCoords.length) {
-    layers.push(L.polyline(covCoords, {
-      color: '#ffffff', weight: 6, opacity: 0.7, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
-    }));
-    layers.push(L.polyline(covCoords, {
-      color: '#d97706', weight: 3.5, opacity: 0.7, dashArray: '5 4', lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
-    }));
-  }
-  if (uncovCoords.length) {
-    layers.push(L.polyline(uncovCoords, {
-      color: '#ffffff', weight: 8, opacity: 0.95, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
-    }));
-    layers.push(L.polyline(uncovCoords, {
-      color: '#b45309', weight: 5, opacity: 0.98, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
-    }));
-  }
-  if (!layers.length) {
-    const fallback = (sec.pathIndices || [])
-      .map(pIdx => ridgeSegments[pIdx])
-      .filter(seg => seg && seg.length >= 2)
-      .map(seg => seg.map(c => [c.lat, c.lon]));
-    if (fallback.length) {
-      layers.push(L.polyline(fallback, {
-        color: '#ffffff', weight: 8, opacity: 0.95, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
-      }));
-      layers.push(L.polyline(fallback, {
-        color: '#b45309', weight: 5, opacity: 0.98, lineCap: 'round', lineJoin: 'round', pane: 'ridgePane', interactive: false,
-      }));
-    }
-  }
-  if (layers.length) {
-    ridgeHighlightLayer = L.layerGroup(layers).addTo(map);
-  }
-}
-
-function selectRidgeSection(secId) {
-  selectedRidgeSectionId = (secId && ridgeSectionMap.has(secId)) ? secId : null;
-  if (selectedRidgeSectionId) {
+// ── Ridge Trail UI (implemented in ./ridge-ui.mjs) ────────────────
+const {
+  ridgePopupHTML,
+  indexRidgeDetail,
+  clearRidgeHighlight,
+  closeRidgePopup,
+  refreshOpenRidgePopup,
+  isRidgePopupOpen,
+  isRidgePopup,
+  getSelectedRidgeSectionId,
+  ridgeSectionPopupHTML,
+  updateRidgeSelectionHighlight,
+  selectRidgeSection,
+  showRidgeSectionPopup,
+  findNearestRidgeSection,
+  markRidgeSidebarDirty,
+  updateRidgeSidebar,
+  flushRidgeSidebarIfDirty,
+  onRidgeFilterChange,
+  onRidgeSearchInput,
+  focusRidgeSection,
+} = createRidgeUI({
+  map,
+  getL: () => L,
+  getEl: $,
+  getRidgeDetail: () => ridgeDetail,
+  getRidgeSegments: () => ridgeSegments,
+  getRidgeTotalKm: () => ridgeTotalKm,
+  getPathToSectionId: () => pathToSectionId,
+  isRidgeVisible: () => ridgeVisible,
+  toggleRidgeTrail,
+  getSidebarTab: () => sidebarTab,
+  isInViewFilterOn: () => inViewFilterOn,
+  getInViewBounds: () => inViewBounds,
+  sectionIntersectsBounds,
+  syncViewSwitcherHeader,
+  dispDist,
+  rawDist,
+  getLastLocatedLatLng: () => getLastLocatedLatLng(),
+  isNarrow,
+  closeHikeList,
+  markProgrammaticMove,
+  fitBoundsProgrammatic,
+  clearHikeSelectionAndPopup: () => {
     if (selectedHikeId) selectHike(null);
     if (hikePopup && map.hasLayer(hikePopup)) map.closePopup(hikePopup);
-  }
-  document.querySelector('.ridge-item.active')?.classList.remove('active');
-  if (selectedRidgeSectionId) {
-    for (const el of document.querySelectorAll('#ridge-list .ridge-item')) {
-      if (el.dataset.secId === selectedRidgeSectionId) {
-        el.classList.add('active');
-        if (sidebarTab === 'ridge') {
-          el.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
-        }
-        break;
-      }
-    }
-  }
-  updateRidgeSelectionHighlight();
-}
-
-function showRidgeSectionPopup(secId, anchorLatLng) {
-  const sec = ridgeSectionMap.get(secId);
-  if (!sec) return;
-  const anchor = anchorLatLng
-    ? L.latLng(anchorLatLng.lat, anchorLatLng.lng !== undefined ? anchorLatLng.lng : anchorLatLng.lon)
-    : getRidgeSectionAnchor(sec);
-  if (!anchor) return;
-
-  // Clear reference before closing any previous popup so its remove listener
-  // does not clear the newly selected section.
-  closeRidgePopup({ clearSelection: false });
-  selectRidgeSection(sec.id);
-
-  const maxW = Math.min(276, Math.max(200, window.innerWidth - 64));
-  const minW = Math.min(220, Math.max(180, window.innerWidth - 80));
-  markProgrammaticMove(700);
-  const popup = L.popup({
-    className: 'cairn-ridge-popup',
-    maxWidth: maxW,
-    minWidth: minW,
-    autoPanPaddingTopLeft: [16, 16],
-    autoPanPaddingBottomRight: [16, isNarrow() ? 104 : 32],
-  })
-  .setLatLng(anchor)
-  .setContent(ridgeSectionPopupHTML(sec))
-  .openOn(map);
-
-  ridgePopup = popup;
-  popup.on('remove', () => {
-    if (ridgePopup === popup) {
-      ridgePopup = null;
-      selectRidgeSection(null);
-    }
-  });
-}
-
-function findNearestRidgeSection(latlng) {
-  if (!latlng || !ridgeDetail?.sections?.length || !ridgeSegments?.length) return null;
-  const pLat = latlng.lat;
-  const pLon = latlng.lng !== undefined ? latlng.lng : latlng.lon;
-  if (!Number.isFinite(pLat) || !Number.isFinite(pLon)) return null;
-  const latM = 111320;
-  const lonM = 111320 * Math.cos(pLat * Math.PI / 180);
-  let bestSecId = null;
-  let bestD2 = Infinity;
-
-  for (const sec of ridgeDetail.sections) {
-    const box = sec.bbox;
-    if (box) {
-      const dLatDeg = pLat < box.minLat ? (box.minLat - pLat) : (pLat > box.maxLat ? (pLat - box.maxLat) : 0);
-      const dLonDeg = pLon < box.minLon ? (box.minLon - pLon) : (pLon > box.maxLon ? (pLon - box.maxLon) : 0);
-      const bdy = dLatDeg * latM;
-      const bdx = dLonDeg * lonM;
-      if (bdx * bdx + bdy * bdy >= bestD2) continue;
-    }
-    for (const pIdx of (sec.pathIndices || [])) {
-      const seg = ridgeSegments[pIdx];
-      if (!seg || seg.length < 2) continue;
-      const ownerId = (pathToSectionId && pathToSectionId[pIdx]) || sec.id;
-      for (let i = 1; i < seg.length; i++) {
-        const a = seg[i - 1];
-        const b = seg[i];
-        const px = (pLon - a.lon) * lonM;
-        const py = (pLat - a.lat) * latM;
-        const bx = (b.lon - a.lon) * lonM;
-        const by = (b.lat - a.lat) * latM;
-        const len2 = bx * bx + by * by;
-        const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, (px * bx + py * by) / len2));
-        const dx = px - t * bx;
-        const dy = py - t * by;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestSecId = ownerId;
-        }
-      }
-    }
-  }
-  return bestSecId;
-}
+  },
+});
 
 let lastRidgeViewportKey = '';
 let ridgeCoveredLine = null;
@@ -1865,7 +1642,7 @@ function buildRidgeLayer({ deferCoverage = false } = {}) {
     bubblingMouseEvents: false,
   });
   ridgeHitLine.on('click', (e) => {
-    if (Date.now() < suppressClickUntil) return;
+    if (isClickSuppressed()) return;
     L.DomEvent.stopPropagation(e);
     $('stats-chip')?.classList.remove('expanded');
     const bestSecId = findNearestRidgeSection(e.latlng);
@@ -2013,10 +1790,7 @@ function recomputeCoverage() {
   }
   updateCoverageUI();
   markRidgeSidebarDirty();
-  if (ridgePopup && map.hasLayer(ridgePopup) && selectedRidgeSectionId) {
-    const sec = ridgeSectionMap.get(selectedRidgeSectionId);
-    if (sec) ridgePopup.setContent(ridgeSectionPopupHTML(sec));
-  }
+  refreshOpenRidgePopup();
 }
 
 function updateCoverageUI() { renderChip(); }
@@ -2338,7 +2112,7 @@ function syncHikeMapLayers(h, deferSelectionZOrder = false) {
   const hikeId = h.id;
   const bindHit = (layer, defaultAnchor) => {
     layer.on('click', (e) => {
-      if (Date.now() < suppressClickUntil) return;
+      if (isClickSuppressed()) return;
       const anchor = defaultAnchor || e.latlng || L.latLng(firstLL[0], firstLL[1]);
       showHikePopup(hikeId, anchor);
     });
@@ -2811,9 +2585,7 @@ function saveHikeEdit(idOrIdx) {
       hikePopup.update();
     }
   }
-  if (updatedHike && elevChart && elevChart._hikeId === h.id && $('elev-panel')?.classList.contains('open')) {
-    $('elev-label').textContent = 'Elevation · ' + updatedHike.name;
-  }
+  if (updatedHike) updateElevLabel(h.id, updatedHike.name);
 }
 
 // What the snap did, in one line under the button. Bridged metres are called
@@ -2959,16 +2731,6 @@ function onSidebarFilterChange() {
 }
 
 let ridgeFilterClassifyEpoch = 0;
-function onRidgeFilterChange() { updateRidgeSidebar(); }
-
-let ridgeSearchTimer = null;
-function onRidgeSearchInput() {
-  clearTimeout(ridgeSearchTimer);
-  ridgeSearchTimer = setTimeout(() => {
-    ridgeSearchTimer = null;
-    updateRidgeSidebar();
-  }, 100);
-}
 
 function getMapViewBounds() {
   const b = map.getBounds();
@@ -3143,9 +2905,7 @@ async function setSidebarTab(tab) {
     } else if (!ridgeDetail) {
       recomputeCoverage();
     }
-    if (ridgeSidebarDirty) {
-      updateRidgeSidebar();
-    }
+    flushRidgeSidebarIfDirty();
     syncViewSwitcherHeader();
   } else {
     if (!hikes.length) {
@@ -3153,181 +2913,6 @@ async function setSidebarTab(tab) {
       $('drop-zone')?.classList.remove('hidden');
     }
   }
-}
-
-function filterRidgeSections() {
-  const allSections = ridgeDetail?.sections || [];
-  const q = ($('ridge-search')?.value || '').trim().toLowerCase();
-  const regionVal = $('ridge-region')?.value || 'all';
-  const statusVal = $('ridge-status')?.value || 'remaining';
-  const displayed = allSections.filter(sec => {
-    if (inViewFilterOn && inViewBounds && !sectionIntersectsBounds(sec, inViewBounds)) return false;
-    if (regionVal !== 'all' && sec.region !== regionVal) return false;
-    const pct = Number(sec.pct) || 0;
-    if (statusVal === 'remaining' && pct >= SECTION_DONE_PCT) return false;
-    if (statusVal === 'partial' && !(pct > 0 && pct < SECTION_DONE_PCT)) return false;
-    if (statusVal === 'untouched' && pct !== 0) return false;
-    if (statusVal === 'completed' && pct < SECTION_DONE_PCT) return false;
-    if (q) {
-      const hay = sec._searchText ?? [sec.name, sec.county, sec.region, sec.parkManagers, sec.permit]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-  return { allSections, displayed };
-}
-
-function updateRidgeCountBadge(displayedCount, allSections) {
-  const countEl = $('ridge-count');
-  if (!countEl) return;
-  if (!Array.isArray(allSections) || !allSections.length) {
-    countEl.textContent = '—';
-    countEl.title = 'Ridge Trail sections';
-    syncViewSwitcherHeader();
-    return;
-  }
-  const total = allSections.length;
-  const remaining = allSections.reduce((n, s) => n + ((Number(s.pct) || 0) < SECTION_DONE_PCT ? 1 : 0), 0);
-  countEl.textContent = displayedCount === total
-    ? String(total)
-    : `${displayedCount}/${total}`;
-  countEl.title = displayedCount === total
-    ? `${remaining} remaining of ${total} sections`
-    : `${displayedCount} matching · ${remaining} remaining of ${total} sections`;
-  syncViewSwitcherHeader();
-}
-
-function markRidgeSidebarDirty() {
-  if (sidebarTab === 'ridge') {
-    updateRidgeSidebar();
-    return;
-  }
-  ridgeSidebarDirty = true;
-  if (!ridgeDetail || !Array.isArray(ridgeDetail.sections)) {
-    updateRidgeCountBadge(0, null);
-    return;
-  }
-  const { allSections, displayed } = filterRidgeSections();
-  updateRidgeCountBadge(displayed.length, allSections);
-}
-
-function updateRidgeSidebar() {
-  const list = $('ridge-list');
-  if (!list) return;
-  if (!ridgeDetail || !Array.isArray(ridgeDetail.sections)) {
-    updateRidgeCountBadge(0, null);
-    return;
-  }
-  ridgeSidebarDirty = false;
-  const sortMode = $('ridge-sort')?.value || 'uncovered';
-  const { allSections, displayed } = filterRidgeSections();
-
-  let refPt = null;
-  const distBySec = new Map();
-  if (sortMode === 'nearest') {
-    const rawRef = lastLocatedLatLng || map.getCenter();
-    if (rawRef && Number.isFinite(rawRef.lat)) {
-      refPt = { lat: rawRef.lat, lon: rawRef.lng !== undefined ? rawRef.lng : rawRef.lon };
-      for (const sec of displayed) {
-        distBySec.set(sec.id, sec.center ? haversine(refPt, sec.center) : Infinity);
-      }
-    }
-  }
-
-  displayed.sort((a, b) => {
-    if (sortMode === 'nearest') {
-      const da = distBySec.get(a.id) ?? Infinity;
-      const db = distBySec.get(b.id) ?? Infinity;
-      if (da !== db) return da - db;
-      return (a.sectionNumber ?? 9999) - (b.sectionNumber ?? 9999);
-    }
-    if (sortMode === 'almost') {
-      const aDone = (a.pct || 0) >= SECTION_DONE_PCT ? 1 : 0;
-      const bDone = (b.pct || 0) >= SECTION_DONE_PCT ? 1 : 0;
-      if (aDone !== bDone) return aDone - bDone;
-      if (b.pct !== a.pct) return (b.pct || 0) - (a.pct || 0);
-      return (a.uncoveredKm || 0) - (b.uncoveredKm || 0);
-    }
-    if (sortMode === 'shortest') {
-      const aDone = (a.pct || 0) >= SECTION_DONE_PCT ? 1 : 0;
-      const bDone = (b.pct || 0) >= SECTION_DONE_PCT ? 1 : 0;
-      if (aDone !== bDone) return aDone - bDone;
-      if (a.uncoveredKm !== b.uncoveredKm) return (a.uncoveredKm || 0) - (b.uncoveredKm || 0);
-      return (a.sectionNumber ?? 9999) - (b.sectionNumber ?? 9999);
-    }
-    if (sortMode === 'order') {
-      const diff = (a.sectionNumber ?? 9999) - (b.sectionNumber ?? 9999);
-      return diff !== 0 ? diff : String(a.id).localeCompare(String(b.id));
-    }
-    // Default: 'uncovered' (Most uncovered)
-    if (b.uncoveredKm !== a.uncoveredKm) return (b.uncoveredKm || 0) - (a.uncoveredKm || 0);
-    return (a.sectionNumber ?? 9999) - (b.sectionNumber ?? 9999);
-  });
-
-  updateRidgeCountBadge(displayed.length, allSections);
-
-  if (!displayed.length) {
-    list.innerHTML = inViewFilterOn
-      ? '<div class="empty-sidebar">No Ridge sections in this map area<br/><button type="button" class="empty-reset-btn" data-action="reset-in-view">Show all areas</button></div>'
-      : '<div class="empty-sidebar">No Ridge sections match the current filter</div>';
-    return;
-  }
-
-  list.innerHTML = displayed.map(sec => {
-    const sid = esc(sec.id);
-    const pct = Math.min(100, Math.max(0, Number(sec.pct) || 0));
-    const isDone = pct >= SECTION_DONE_PCT;
-    const isPartial = pct > 0 && !isDone;
-    const stateClass = isDone ? 'is-done' : isPartial ? 'is-partial' : 'is-untouched';
-    const distKmAway = sortMode === 'nearest' ? distBySec.get(sec.id) : null;
-    const locLabel = [sec.county || sec.region || '', Number.isFinite(distKmAway) ? `${dispDist(distKmAway)} away` : '']
-      .filter(Boolean)
-      .join(' · ');
-    const permitHtml = sec.permit
-      ? `<span class="ridge-badge ridge-badge-permit">${esc(sec.permit)}</span>`
-      : '';
-    const pctLabel = pct < 1 ? '&lt;1%' : `${Math.round(pct)}%`;
-    const statsHtml = isDone
-      ? `<span class="ridge-stat-done">Done ✓</span><span class="ridge-stat-cov">${dispDist(sec.totalKm)}</span>`
-      : isPartial
-        ? `<span class="ridge-stat-left">${dispDist(sec.uncoveredKm)} left</span><span class="ridge-stat-cov">${rawDist(sec.coveredKm).toFixed(1)}/${dispDist(sec.totalKm)} (${pctLabel})</span>`
-        : `<span class="ridge-stat-untouched">${dispDist(sec.totalKm)}</span><span class="ridge-stat-cov">Not started</span>`;
-    const barHtml = isDone || isPartial
-      ? `<div class="ridge-mini-fill${isDone ? ' done' : ''}" style="width:${pct.toFixed(1)}%"></div>`
-      : '';
-
-    return `
-    <div class="ridge-item ${stateClass}${sec.id === selectedRidgeSectionId ? ' active' : ''}" data-sec-id="${sid}" role="button" tabindex="0">
-      <div class="ridge-item-name" title="${esc(sec.name)}">${esc(sec.name)}</div>
-      <div class="ridge-item-sub">${locLabel ? `<span>${esc(locLabel)}</span>` : ''}${permitHtml}</div>
-      <div class="ridge-mini-bar">${barHtml}</div>
-      <div class="ridge-item-stats">${statsHtml}</div>
-    </div>`;
-  }).join('');
-}
-
-async function focusRidgeSection(secId) {
-  if (!secId) return;
-  if (ridgeDetail && !ridgeSectionMap.has(secId)) return;
-  if (!ridgeVisible) {
-    await toggleRidgeTrail(true);
-  }
-  const sec = ridgeSectionMap.get(secId);
-  if (!sec) return;
-  $('drop-zone')?.classList.add('hidden');
-  const box = sec.uncoveredBbox || sec.bbox;
-  if (box) {
-    fitBoundsProgrammatic(
-      [[box.minLat, box.minLon], [box.maxLat, box.maxLon]],
-      { padding: [40, 40], maxZoom: 15 }
-    );
-  }
-  const anchor = getRidgeSectionAnchor(sec);
-  showRidgeSectionPopup(secId, anchor);
-  if (isNarrow()) closeHikeList();
 }
 
 async function toggleRidgeFilter() {
@@ -3484,334 +3069,54 @@ narrowMql.addEventListener('change', e => {
   if (!e.matches) $('sidebar').classList.remove('open');
 });
 
-// ── elevation profile (lazy Chart.js + reused chart instance) ─────
-const CHART_JS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
-const CHART_JS_INTEGRITY = 'sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD';
-let chartJsPromise = null;
-function loadChartJs() {
-  if (typeof window.Chart !== 'undefined') return Promise.resolve(window.Chart);
-  if (!chartJsPromise) {
-    chartJsPromise = new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = CHART_JS_URL;
-      s.integrity = CHART_JS_INTEGRITY;
-      s.crossOrigin = 'anonymous';
-      s.onload = () => resolve(window.Chart);
-      s.onerror = (err) => {
-        chartJsPromise = null;
-        reject(err);
-      };
-      document.head.appendChild(s);
-    });
-  }
-  return chartJsPromise;
-}
+// ── elevation profile (implemented in ./elev-chart.mjs) ───────────
+const {
+  showElev,
+  closeElev,
+  updateElevUnits,
+  updateElevLabel,
+} = createElevChart({
+  map,
+  getL: () => L,
+  getEl: $,
+  resolveHike: (idOrIdx) => {
+    const idx = resolveHikeIdx(idOrIdx);
+    const hike = hikes[idx];
+    return hike ? { hike, idx } : null;
+  },
+  haversine,
+  rawDist,
+  rawElev,
+  distUnit,
+  elevUnit,
+  selectHike,
+  clearRidgeSelection: () => { if (getSelectedRidgeSectionId()) selectRidgeSection(null); },
+  isHikePopupOpen,
+});
 
-let cachedElevGrad = null;
-let cachedElevGradKey = '';
-function getElevFillGradient(c) {
-  const chart = c.chart;
-  const color = chart._strokeColor || c.dataset?.borderColor || '#8b4513';
-  const key = `${chart.height}|${color}`;
-  if (cachedElevGrad && cachedElevGradKey === key) return cachedElevGrad;
-  const g = chart.ctx.createLinearGradient(0, 0, 0, chart.height);
-  g.addColorStop(0, color + '55');
-  g.addColorStop(1, color + '05');
-  cachedElevGrad = g;
-  cachedElevGradKey = key;
-  return g;
-}
-
-let lastHoverIdx = -1;
-let elevShowSeq = 0;
-let elevCanvasWired = false;
-
-function updateElevUnits() {
-  if (!elevChart || !$('elev-panel')?.classList.contains('open')) return;
-  if (!elevChart._cumKm || !elevChart._rawElesM) return;
-  elevChart.data.labels = elevChart._cumKm.map(d => rawDist(d).toFixed(2));
-  elevChart.data.datasets[0].data = elevChart._rawElesM.map(e => +rawElev(e).toFixed(1));
-  elevChart.update('none');
-}
-
-async function showElev(idOrIdx, { preservePopup = false } = {}){
-  const i = resolveHikeIdx(idOrIdx);
-  const h=hikes[i]; if(!h || !h.coords?.length) return;
-  const seq = ++elevShowSeq;
-  if (!preservePopup) {
-    if (selectedRidgeSectionId) selectRidgeSection(null);
-    map.closePopup();
-    selectHike(h.id);
-  }
-  $('elev-label').textContent='Elevation · '+h.name;
-  $('elev-panel').classList.add('open');
-
-  let ChartCtor;
-  try {
-    ChartCtor = await loadChartJs();
-  } catch (e) {
-    console.warn('Failed to load Chart.js:', e);
-    return;
-  }
-  if (seq !== elevShowSeq || !$('elev-panel').classList.contains('open')) return;
-
-  const coords=h.coords, step=Math.max(1,Math.ceil(coords.length/300));
-  // Sample every `step`th point, but always include the final point so the
-  // x-axis reaches the full distance (its last tick is the hike total).
-  const idxs=[];
-  for(let j=0;j<coords.length;j+=step) idxs.push(j);
-  if(idxs.length && idxs[idxs.length-1]!==coords.length-1) idxs.push(coords.length-1);
-  // `sampled` maps each chart datapoint back to its track coord so the hover
-  // handler can mark it on the map — the chart is subsampled, so the chart
-  // index is not the raw coords index.
-  const cumKm=[],rawElesM=[],labels=[],elevs=[],sampled=[]; let cum=0;
-  for(let k=0;k<idxs.length;k++){
-    const j=idxs[k];
-    if(k>0) cum+=haversine(coords[idxs[k-1]],coords[j]);
-    cumKm.push(cum);
-    rawElesM.push(coords[j].ele);
-    labels.push(rawDist(cum).toFixed(2));
-    elevs.push(+rawElev(coords[j].ele).toFixed(1));
-    sampled.push(coords[j]);
-  }
-  // The subsampled cumulative undershoots the full-resolution total, so pin the
-  // final label to the hike's real distance — matches the sidebar/chip figure.
-  if(labels.length){
-    cumKm[cumKm.length-1]=h.distKm;
-    labels[labels.length-1]=rawDist(h.distKm).toFixed(2);
-  }
-  const strokeColor = h.color || '#8b4513';
-  lastHoverIdx = -1;
-  if (elevChart) {
-    elevChart._strokeColor = strokeColor;
-    elevChart.data.labels = labels;
-    elevChart.data.datasets[0].data = elevs;
-    elevChart.data.datasets[0].borderColor = strokeColor;
-    elevChart.update('none');
-  } else {
-    const ctx=$('elev-canvas').getContext('2d');
-    elevChart=new ChartCtor(ctx,{type:'line',data:{labels,datasets:[{data:elevs,borderColor:strokeColor,borderWidth:1.5,fill:true,
-      backgroundColor:getElevFillGradient,
-      pointRadius:0,tension:.3}]},
-      options:{responsive:true,maintainAspectRatio:false,animation:false,
-        devicePixelRatio:Math.min(window.devicePixelRatio || 1, 2),
-        interaction:{mode:'index',intersect:false},
-        onHover:(e,els,chart)=>{
-          const idx = els.length ? els[0].index : -1;
-          if (idx === lastHoverIdx) return;
-          lastHoverIdx = idx;
-          if (idx >= 0) showElevHoverPoint(chart._sampled?.[idx]);
-          else hideElevHoverPoint();
-        },
-        plugins:{legend:{display:false},tooltip:{mode:'index',intersect:false,
-          callbacks:{title:items=>`${items[0].label} ${distUnit()}`,label:item=>`${item.raw} ${elevUnit()}`},
-          backgroundColor:'#fcf0ea',titleColor:'#211a14',bodyColor:'#52443a',borderColor:'#d7c3b7',borderWidth:1,
-          titleFont:{family:'DM Mono',size:11},bodyFont:{family:'DM Mono',size:11}}},
-          scales:{
-          x:{ticks:{autoSkip:false,font:{family:'DM Mono',size:10},color:'#52443a',callback:function(v){return this.getLabelForValue(v)+distUnit();}},
-            // Force evenly-spaced ticks that always include index 0 and the last
-            // point, so the total distance is labeled at the right edge. autoSkip
-            // is off above so Chart.js can't cull the endpoint tick.
-            afterBuildTicks:axis=>{const last=(axis.chart?.data?.labels?.length||0)-1;if(last<1){axis.ticks=last===0?[{value:0}]:axis.ticks;return;}const want=Math.min(5,last+1),seen=new Set();axis.ticks=[];for(let k=0;k<want;k++){const value=Math.round(k*last/(want-1));if(!seen.has(value)){seen.add(value);axis.ticks.push({value});}}},
-            grid:{color:'#d7c3b722'},border:{color:'#d7c3b7'}},
-          y:{ticks:{maxTicksLimit:4,font:{family:'DM Mono',size:10},color:'#52443a',callback:v=>`${v}${elevUnit()}`},grid:{color:'#d7c3b722'},border:{color:'#d7c3b7'}}
-          }}});
-    elevChart._strokeColor = strokeColor;
-  }
-  elevChart._hikeId=h.id;
-  elevChart._hikeIdx=i;
-  elevChart._sampled=sampled;
-  elevChart._cumKm=cumKm;
-  elevChart._rawElesM=rawElesM;
-  // Clear the map marker when the cursor leaves the chart area (onHover only
-  // fires while over the canvas) or when a mobile touch lifts.
-  if (!elevCanvasWired) {
-    elevCanvasWired = true;
-    const elevCanvas = $('elev-canvas');
-    elevCanvas.onmouseleave = hideElevHoverPoint;
-    elevCanvas.ontouchend = hideElevHoverPoint;
-    elevCanvas.onpointerup = hideElevHoverPoint;
-  }
-}
-// Single reusable marker highlighting the elevation-hover point on the map.
-// White halo + dark centre so it stays legible over any palette-colored track.
-let elevHoverMarker=null;
-function showElevHoverPoint(coord){
-  if(!coord) return;
-  const ll=[coord.lat,coord.lon];
-  if(!elevHoverMarker){
-    elevHoverMarker=L.circleMarker(ll,{radius:6,color:'#fff',weight:3,fillColor:'#211a14',fillOpacity:1,interactive:false});
-  } else {
-    elevHoverMarker.setLatLng(ll);
-  }
-  if(!map.hasLayer(elevHoverMarker)) elevHoverMarker.addTo(map);
-}
-function hideElevHoverPoint(){
-  lastHoverIdx = -1;
-  if(elevHoverMarker&&map.hasLayer(elevHoverMarker)) map.removeLayer(elevHoverMarker);
-}
-function closeElev(){
-  elevShowSeq++;
-  $('elev-panel').classList.remove('open');
-  hideElevHoverPoint();
-  if (!isHikePopupOpen()) {
-    selectHike(null);
-  }
-}
-
-// ── locate (one-shot GPS) ─────────────────────────────────────────
-// Drops a pulsing dot + accuracy circle at the device's current location and
-// pans/zooms to it. Errors raise a one-time alert and append to a persisted
-// log surfaced in the settings page (mirrors the sync log's UX).
-const LOCATE_LOG_KEY = 'cairn_locate_log';
-const LOCATE_LOG_MAX = 20;
-let locateLayer = null;
-let locateBusy = false;
-
-function loadLocateLog() {
-  try {
-    const raw = localStorage.getItem(LOCATE_LOG_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch { return []; }
-}
-function saveLocateLog(entries) {
-  try { localStorage.setItem(LOCATE_LOG_KEY, JSON.stringify(entries)); } catch {}
-}
+// ── locate + coordinate chip (implemented in ./map-tools.mjs) ─────
 function isSettingsModalOpen() {
   return !!$('modal-settings')?.classList.contains('open');
 }
-function renderLocateLog(force = false) {
-  if (!force && !isSettingsModalOpen()) return;
-  const el = $('locate-log');
-  if (!el) return;
-  const entries = loadLocateLog();
-  el.textContent = entries.length ? entries.join('\n') : 'No location activity yet.';
-  el.scrollTop = el.scrollHeight;
-}
-function appendLocateLog(line) {
-  const ts = new Date().toTimeString().slice(0, 8);
-  const entries = loadLocateLog();
-  entries.push(`[${ts}] ${line}`);
-  while (entries.length > LOCATE_LOG_MAX) entries.shift();
-  saveLocateLog(entries);
-  renderLocateLog(false);
-}
 
-function locateMe() {
-  if (locateBusy) return;
-  if (!('geolocation' in navigator)) {
-    const msg = 'Geolocation not supported by this browser.';
-    alert(msg);
-    appendLocateLog('✗ ' + msg);
-    return;
-  }
-  const btn = $('locate-btn');
-  locateBusy = true;
-  if (btn) btn.disabled = true;
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      locateBusy = false;
-      if (btn) btn.disabled = false;
-      const { latitude, longitude, accuracy } = pos.coords;
-      lastLocatedLatLng = { lat: latitude, lon: longitude };
-      if (locateLayer) { map.removeLayer(locateLayer); locateLayer = null; }
-      const dot = L.marker([latitude, longitude], {
-        icon: L.divIcon({ className: 'locate-dot', iconSize: [16, 16] }),
-        interactive: false,
-        keyboard: false,
-      });
-      const ring = L.circle([latitude, longitude], {
-        radius: Math.max(accuracy || 0, 1),
-        color: '#1976d2', weight: 1, opacity: 0.6,
-        fillColor: '#1976d2', fillOpacity: 0.12,
-        interactive: false,
-      });
-      locateLayer = L.layerGroup([ring, dot]).addTo(map);
-      // Zoom in close enough to be useful but not so close we lose context.
-      // Cap at z=15 so a low-accuracy fix doesn't fly to street level.
-      const targetZoom = Math.min(15, Math.max(map.getZoom(), 13));
-      map.setView([latitude, longitude], targetZoom);
-      if ($('ridge-sort')?.value === 'nearest' && ridgeDetail) markRidgeSidebarDirty();
-    },
-    (err) => {
-      locateBusy = false;
-      if (btn) btn.disabled = false;
-      const reason = err.code === err.PERMISSION_DENIED ? 'permission denied'
-                   : err.code === err.POSITION_UNAVAILABLE ? 'position unavailable'
-                   : err.code === err.TIMEOUT ? 'timed out'
-                   : 'unknown error';
-      const msg = `Could not get your location: ${reason}.`;
-      alert(msg);
-      appendLocateLog(`✗ ${reason}${err.message ? ` — ${err.message}` : ''}`);
-    },
-    { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 }
-  );
-}
-
-// ── coordinate chip (click-and-hold / right-click) ────────────────
-let coordMarker = null;
-let coordPopup = null;
-let suppressClickUntil = 0;
-
-
-function showCoordPopup(latlng) {
-  if (!latlng || !Number.isFinite(latlng.lat) || !Number.isFinite(latlng.lng)) return;
-  const lat = latlng.lat;
-  const lng = latlng.lng;
-  const gmapsUrl = formatGoogleMapsUrl(lat, lng);
-  if (!gmapsUrl) return;
-  const coordText = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-
-  if (coordMarker) {
-    map.removeLayer(coordMarker);
-    coordMarker = null;
-  }
-
-  coordMarker = L.circleMarker([lat, lng], {
-    radius: 5,
-    fillColor: '#8b4513',
-    color: '#ffffff',
-    weight: 2,
-    fillOpacity: 1,
-    interactive: false,
-  }).addTo(map);
-
-  const html = `<div class="coord-pill">` +
-    `<span class="coord-pill-text">${esc(coordText)}</span>` +
-    `<button type="button" class="coord-pill-copy" data-action="copy-coord" data-coord="${esc(coordText)}" title="Copy coordinates" aria-label="Copy coordinates">Copy</button>` +
-    `<a href="${esc(gmapsUrl)}" target="_blank" rel="noopener noreferrer" class="coord-pill-link" title="Open in Google Maps">` +
-      `<span>Google Maps</span>` +
-      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>` +
-    `</a>` +
-  `</div>`;
-
-  coordPopup = L.popup({
-    className: 'coord-popup',
-    offset: [0, -6],
-    closeButton: false,
-    autoPan: true,
-  })
-  .setLatLng([lat, lng])
-  .setContent(html)
-  .openOn(map);
-
-  coordPopup.on('remove', () => {
-    if (coordMarker) {
-      map.removeLayer(coordMarker);
-      coordMarker = null;
-    }
-    coordPopup = null;
-  });
-}
-
-function copyCoord(text, btn) {
-  navigator.clipboard?.writeText(text).then(() => {
-    if (btn) {
-      btn.textContent = 'Copied';
-      setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
-    }
-  }).catch(() => {});
-}
+const {
+  locateMe,
+  renderLocateLog,
+  getLastLocatedLatLng,
+  showCoordPopup,
+  copyCoord,
+  isClickSuppressed,
+  isCoordPopup,
+  wireCoordHold,
+} = createMapTools({
+  map,
+  getL: () => L,
+  getEl: $,
+  isSettingsModalOpen,
+  onLocationFound: () => {
+    if ($('ridge-sort')?.value === 'nearest' && ridgeDetail) markRidgeSidebarDirty();
+  },
+});
 
 // ── offline-tile prefetch (implemented in ./tile-prefetch.mjs) ────
 const {
@@ -4080,10 +3385,10 @@ $('elev-panel').addEventListener('transitionend',e=>{
 document.addEventListener('keydown',e=>{
   if(e.key!=='Escape') return;
   if($('view-switcher-menu') && !$('view-switcher-menu').hidden){closeViewSwitcherMenu({ returnFocus: true });return;}
-  if($('modal-settings').classList.contains('open')){closeSettings();return;}
+  if($('modal-settings').classList.contains('open')){window.closeSettings?.();return;}
   if($('sidebar').classList.contains('open')){closeHikeList();return;}
   if($('stats-chip').classList.contains('expanded')){$('stats-chip').classList.remove('expanded');return;}
-  if(ridgePopup && map.hasLayer(ridgePopup)){closeRidgePopup();return;}
+  if(isRidgePopupOpen()){closeRidgePopup();return;}
   if($('elev-panel').classList.contains('open')){closeElev();}
 });
 document.addEventListener('click', (e) => {
@@ -4182,95 +3487,20 @@ map.on('moveend', onMapMoveEnd);
 })();
 
 // Coordinate chip: click-and-hold (pointer/touch) + instant right-click (contextmenu)
-(function wireCoordHold() {
-  const mapEl = $('map');
-  let holdTimer = null;
-  let startX = 0;
-  let startY = 0;
-  const HOLD_MS = 500;
-  const MOVE_THRESH = 8;
+wireCoordHold();
 
-  function clearTimer() {
-    if (holdTimer) {
-      clearTimeout(holdTimer);
-      holdTimer = null;
+// Clear hike selection when popup is closed (unless elevation profile is active)
+map.on('popupclose', (e) => {
+  if (isCoordPopup(e.popup) || isRidgePopup(e.popup)) return;
+  const elevOpen = $('elev-panel')?.classList.contains('open');
+  if (elevOpen) return;
+  setTimeout(() => {
+    const elevStillOpen = $('elev-panel')?.classList.contains('open');
+    if (!isHikePopupOpen() && !elevStillOpen) {
+      selectHike(null);
     }
-  }
-
-  // Prevent system context menu on the map canvas
-  mapEl.addEventListener('contextmenu', (e) => {
-    if (!e.target.closest('.modal-overlay, #sidebar')) {
-      e.preventDefault();
-    }
-  });
-
-  // Instant right-click on desktop
-  map.on('contextmenu', (e) => {
-    if (!e || !e.latlng) return;
-    if (e.originalEvent && e.originalEvent.target && e.originalEvent.target.closest('#drop-zone:not(.hidden), #locate-btn, #stats-chip, .leaflet-control, .leaflet-popup, .modal-overlay')) {
-      return;
-    }
-    showCoordPopup(e.latlng);
-  });
-
-  // Pointerdown for click-and-hold (touch, stylus; desktop uses right-click contextmenu)
-  mapEl.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'mouse') return;
-    if (e.target.closest('#drop-zone:not(.hidden), #locate-btn, #stats-chip, .leaflet-control, .leaflet-popup, .modal-overlay')) {
-      return;
-    }
-    clearTimer();
-    startX = e.clientX;
-    startY = e.clientY;
-    const holdCoords = { clientX: startX, clientY: startY };
-
-    // Defer map.mouseEventToLatLng() into the 500 ms timer callback to avoid
-    // forcing layout on every non-mouse pointerdown.
-    holdTimer = setTimeout(() => {
-      holdTimer = null;
-      suppressClickUntil = Date.now() + 400;
-      if (navigator.vibrate) {
-        try { navigator.vibrate(20); } catch {}
-      }
-      const holdLatLng = map.mouseEventToLatLng(holdCoords);
-      if (holdLatLng) showCoordPopup(holdLatLng);
-    }, HOLD_MS);
-  });
-
-  mapEl.addEventListener('pointermove', (e) => {
-    if (holdTimer) {
-      const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
-      if (dist > MOVE_THRESH) clearTimer();
-    }
-  });
-
-  mapEl.addEventListener('pointerup', clearTimer);
-  mapEl.addEventListener('pointercancel', clearTimer);
-  mapEl.addEventListener('lostpointercapture', clearTimer);
-
-  map.on('movestart zoomstart dragstart', clearTimer);
-
-  // Prevent hike popups from overriding coord popup if click occurred right after long press
-  map.on('popupopen', (e) => {
-    if (e.popup !== coordPopup && Date.now() < suppressClickUntil) {
-      map.closePopup(e.popup);
-      if (coordPopup) coordPopup.openOn(map);
-    }
-  });
-
-  // Clear hike selection when popup is closed (unless elevation profile is active)
-  map.on('popupclose', (e) => {
-    if (e.popup === coordPopup || e.popup === ridgePopup) return;
-    const elevOpen = $('elev-panel')?.classList.contains('open');
-    if (elevOpen) return;
-    setTimeout(() => {
-      const elevStillOpen = $('elev-panel')?.classList.contains('open');
-      if (!isHikePopupOpen() && !elevStillOpen) {
-        selectHike(null);
-      }
-    }, 10);
-  });
-})();
+  }, 10);
+});
 
 let ready = Promise.resolve();
 
@@ -4418,7 +3648,7 @@ window.setSidebarTab = setSidebarTab;
 window.focusRidgeSection = focusRidgeSection;
 window.showRidgeSectionPopup = showRidgeSectionPopup;
 window.selectRidgeSection = selectRidgeSection;
-window.selectedRidgeSectionId = () => selectedRidgeSectionId;
+window.selectedRidgeSectionId = () => getSelectedRidgeSectionId();
 window.ridgeSectionPopupHTML = ridgeSectionPopupHTML;
 window.safeHttpUrl = safeHttpUrl;
 window.getRidgeDetail = () => ridgeDetail;

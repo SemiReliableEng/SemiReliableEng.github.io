@@ -1688,7 +1688,7 @@
 // page so you can see which build is live on each device without opening
 // DevTools (useful on mobile PWAs, where the service worker cache can lag
 // behind a deploy and leave the old HTML in place for a refresh or two).
-const APP_VERSION = 'marginalia-v55';
+const APP_VERSION = 'marginalia-v56';
 const $ = id => document.getElementById(id);
 
 const OPS_LS_KEY = 'marginalia_ops';
@@ -2323,7 +2323,7 @@ function openModalWithHistory(id) {
 
 function closeModalDirect(id) {
   if (id === 'modal-add') {
-    if (typeof stopRecording === 'function') stopRecording();
+    if (typeof window.stopRecording === 'function') window.stopRecording();
   }
   document.getElementById(id).classList.remove('open');
 }
@@ -3230,7 +3230,7 @@ function openEditModal(id) {
 }
 
 function closeModal() {
-  if (typeof stopRecording === 'function') stopRecording();
+  if (typeof window.stopRecording === 'function') window.stopRecording();
   if (_closingViaPopstate) {
     closeModalDirect('modal-add');
   } else {
@@ -4794,6 +4794,7 @@ function stopRecording() {
   clearInterval(recTimerId);
   recTimerId = null;
 }
+window.stopRecording = stopRecording;
 
 async function onRecordingStop() {
   if (recStream) recStream.getTracks().forEach(t => t.stop());
