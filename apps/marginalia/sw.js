@@ -1,5 +1,5 @@
 // Marginalia Service Worker
-const CACHE = 'marginalia-v57';
+const CACHE = 'marginalia-v58';
 const VENDOR_CACHE = 'marginalia-vendor-v1';
 
 // First-party app shell. Fetched with cache:'reload' on install (see below).
@@ -7,8 +7,15 @@ const APP_SHELL = [
   '/apps/marginalia/',
   '/apps/marginalia/index.html',
   '/apps/marginalia/manifest.json',
+  '/apps/marginalia/icon-192.png',
+  '/apps/marginalia/icon-512.png',
   '/apps/marginalia/shared/personal-sync.mjs',
+  '/apps/marginalia/utils.mjs',
+  '/apps/marginalia/snapshot.mjs',
   '/apps/marginalia/sync-helpers.mjs',
+  '/apps/marginalia/sync-ui.mjs',
+  '/apps/marginalia/ocr-ui.mjs',
+  '/apps/marginalia/audio-ui.mjs',
   '/apps/marginalia/transcribe.mjs',
   '/apps/marginalia/transcribe-worker.mjs',
 ];

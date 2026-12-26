@@ -7,6 +7,14 @@
  * runForceUpdate() when invoked at runtime (or overridden via deps in tests).
  */
 import { buildPath } from './shared/personal-sync.mjs';
+import {
+  FORBIDDEN_KEYS,
+  ENTITY_ID_RE,
+  DEVICE_ID_RE,
+  validateOp,
+} from './snapshot.mjs';
+
+const DEFAULT_VALIDATORS = { FORBIDDEN_KEYS, ENTITY_ID_RE, DEVICE_ID_RE, validateOp };
 
 export const SNAPSHOT_REL = 'snapshot.json';
 export const GH_USERNAME_RE = /^[a-zA-Z0-9-]+$/;
@@ -79,29 +87,29 @@ export function nextSlotAfter(afterMs, slot) {
  * Absorb validated ops into a v2 snapshot with per-device high-water marks
  * (`compactedByDevice`) and null-prototype maps to prevent prototype pollution.
  */
-export function absorbIntoSnapshot(base, ops, validators) {
-  const { FORBIDDEN_KEYS, ENTITY_ID_RE, DEVICE_ID_RE, validateOp } = validators;
+export function absorbIntoSnapshot(base, ops, validators = DEFAULT_VALIDATORS) {
+  const { FORBIDDEN_KEYS: forbidden, ENTITY_ID_RE: entityRe, DEVICE_ID_RE: deviceRe, validateOp: checkOp } = validators;
   const live = Object.create(null);
   const tombstones = Object.create(null);
   const compactedByDevice = Object.create(null);
 
   if (base?.tombstones && typeof base.tombstones === 'object') {
     for (const [eid, ts] of Object.entries(base.tombstones)) {
-      if (!FORBIDDEN_KEYS.has(eid) && ENTITY_ID_RE.test(eid) && typeof ts === 'number' && Number.isFinite(ts)) {
+      if (!forbidden.has(eid) && entityRe.test(eid) && typeof ts === 'number' && Number.isFinite(ts)) {
         tombstones[eid] = ts;
       }
     }
   }
   if (base?.live && typeof base.live === 'object') {
     for (const [eid, st] of Object.entries(base.live)) {
-      if (!FORBIDDEN_KEYS.has(eid) && ENTITY_ID_RE.test(eid) && !Object.hasOwn(tombstones, eid) && st && typeof st === 'object') {
+      if (!forbidden.has(eid) && entityRe.test(eid) && !Object.hasOwn(tombstones, eid) && st && typeof st === 'object') {
         live[eid] = { ...st };
       }
     }
   }
   if (base?.compactedByDevice && typeof base.compactedByDevice === 'object') {
     for (const [devId, ts] of Object.entries(base.compactedByDevice)) {
-      if (!FORBIDDEN_KEYS.has(devId) && DEVICE_ID_RE.test(devId) && typeof ts === 'number' && Number.isFinite(ts)) {
+      if (!forbidden.has(devId) && deviceRe.test(devId) && typeof ts === 'number' && Number.isFinite(ts)) {
         compactedByDevice[devId] = ts;
       }
     }
@@ -109,7 +117,7 @@ export function absorbIntoSnapshot(base, ops, validators) {
 
   const validOps = [];
   for (const rawOp of (Array.isArray(ops) ? ops : [])) {
-    const clean = validateOp(rawOp);
+    const clean = checkOp(rawOp);
     if (clean) validOps.push(clean);
   }
   const sorted = validOps.sort((a, b) => a.ts - b.ts || a.opId.localeCompare(b.opId));
