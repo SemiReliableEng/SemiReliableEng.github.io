@@ -1682,21 +1682,7 @@
 <div class="toast" id="toast"></div>
 
 <script type="module">
-import {
-  esc,
-  highlight,
-  formatDate,
-  formatDateInput,
-  formatUrlDomain,
-  sanitizeQuoteUrl,
-  sanitizeHttpsCoverUrl,
-  sanitizeStoredCoverUrl,
-  getEntryAttribution,
-  normaliseGoogle,
-  normaliseOL,
-  dedupeResults,
-  reportStorageError,
-} from './utils.mjs';
+import { reportStorageError } from './utils.mjs';
 import {
   ENTITY_ID_RE,
   BOOK_ID_RE,
@@ -1709,6 +1695,9 @@ import {
   materialize,
 } from './snapshot.mjs';
 import { createOcrUI, downscaleImage } from './ocr-ui.mjs';
+import { createSearchUI } from './search-ui.mjs';
+import { createBookDetailUI } from './book-detail-ui.mjs';
+import { createShelfUI } from './shelf-ui.mjs';
 
 // ═══════════════════════════════════════════════
 // DATA LAYER (WAL / Event-Sourced)
@@ -1717,15 +1706,12 @@ import { createOcrUI, downscaleImage } from './ocr-ui.mjs';
 // page so you can see which build is live on each device without opening
 // DevTools (useful on mobile PWAs, where the service worker cache can lag
 // behind a deploy and leave the old HTML in place for a refresh or two).
-const APP_VERSION = 'marginalia-v58';
+const APP_VERSION = 'marginalia-v59';
 
 const OPS_LS_KEY = 'marginalia_ops';
 const DEVICE_ID_KEY = 'marginalia_device_id';
 const LAST_ACCESSED_KEY = 'marginalia_last_accessed';
 const SNAPSHOT_LS_KEY = 'marginalia_snapshot';
-// Snapshot SHA, compaction slot, last-compaction timestamp, and the
-// one-time SHA-migration flag live in ./sync-ui.mjs.
-// Ingest validation, coverage, and materialization primitives live in ./snapshot.mjs.
 
 function localStorageAvailable() {
   try { localStorage.setItem('_test', '1'); localStorage.removeItem('_test'); return true; }
@@ -1749,9 +1735,6 @@ let lastOwnOpTs = 0;
 // ── Op storage ──────────────────────────────────────
 let localOps = [];   // merged ops from all devices (minus those covered by snapshot)
 let materializedCache = null;
-
-// Snapshot shape (v2): { version: 2, lastCompactedTs: ms, compactedByDevice: { deviceId: maxTs }, live: { eid: state }, tombstones: { eid: deletedTs } }.
-// Legacy v1 snapshots without compactedByDevice remain readable with safe entity-presence coverage.
 let snapshot = null;
 
 function loadOpsFromStorage() {
@@ -1820,7 +1803,6 @@ function loadData() {
   if (!materializedCache) {
     materializedCache = materialize(localOps, snapshot);
   }
-  // Overlay local-only lastAccessed
   for (const book of materializedCache.books) {
     if (Object.hasOwn(lastAccessedMap, book.id)) book.lastAccessed = lastAccessedMap[book.id];
   }
@@ -1849,7 +1831,7 @@ function createOp(opType, entityId, data) {
 function applyOp(opType, entityId, data) {
   const op = createOp(opType, entityId, data);
   localOps.push(op);
-  materializedCache = null; // invalidate
+  materializedCache = null;
   saveOpsToStorage();
   scheduleSyncPush();
   return op;
@@ -1873,1191 +1855,14 @@ function setLastAccessed(bookId) {
 }
 
 // ═══════════════════════════════════════════════
-// STATE
+// STATE & UI SHELL HELPERS
 // ═══════════════════════════════════════════════
 localOps = loadOpsFromStorage();
 snapshot = loadSnapshotFromStorage();
-// Any ops covered by the snapshot are redundant — the snapshot already has
-// their outcome baked in. Drop them eagerly.
 if (snapshot) {
   localOps = localOps.filter(op => !isOpCoveredBySnapshot(op, snapshot));
 }
-let db = loadData();
-
-// Cross-tab synchronization (L6): merge ops/snapshot written by sibling tabs
-// instead of silently overwriting them on this tab's next save.
-if (USE_LS) {
-  window.addEventListener('storage', (e) => {
-    if (e.key === LAST_ACCESSED_KEY) {
-      lastAccessedMap = loadLastAccessed();
-      materializedCache = null;
-      db = loadData();
-      if (typeof renderShelf === 'function') renderShelf();
-      return;
-    }
-    if (e.key === SNAPSHOT_LS_KEY) {
-      const incomingSnap = loadSnapshotFromStorage();
-      if (incomingSnap) {
-        const validated = validateSnapshot(incomingSnap, snapshot);
-        if (validated) snapshot = validated;
-      }
-    }
-    if (e.key === OPS_LS_KEY || e.key === SNAPSHOT_LS_KEY) {
-      const diskOps = loadOpsFromStorage();
-      const byId = new Map();
-      for (const op of diskOps) byId.set(op.opId, op);
-      for (const op of localOps) {
-        if (!byId.has(op.opId)) byId.set(op.opId, op);
-      }
-      let merged = Array.from(byId.values());
-      if (snapshot) {
-        merged = merged.filter(op => !isOpCoveredBySnapshot(op, snapshot));
-      }
-      localOps = merged;
-      materializedCache = null;
-      db = loadData();
-      if (typeof renderShelf === 'function') renderShelf();
-      if (currentBookId && document.getElementById('screen-book')?.classList.contains('active')) {
-        renderBookDetail();
-      }
-    }
-  });
-}
 let currentBookId = null;
-let currentTab = 'quotes';
-let entryType = 'quote';
-let editingEntryId = null;
-let searchTimer = null;
-let manualFormActive = false;
-
-// ═══════════════════════════════════════════════
-// NAVIGATION
-// ═══════════════════════════════════════════════
-function isDesktop() {
-  return window.matchMedia('(min-width: 1024px)').matches;
-}
-
-function showScreen(id) {
-  const desktop = isDesktop();
-  const placeholder = document.getElementById('detail-placeholder');
-  // Reset filter history tracking when navigating away
-  shelfFilterHasHistory = false;
-
-  if (desktop) {
-    // Desktop: shelf always visible, detail screens in right panel
-    const detailScreens = document.querySelectorAll('#panel-detail > .screen');
-
-    if (id === 'screen-shelf') {
-      // Deactivate detail screens, show placeholder
-      detailScreens.forEach(s => s.classList.remove('active'));
-      placeholder.classList.add('active');
-      document.getElementById('screen-shelf').classList.add('active');
-      currentBookId = null;
-      renderShelf();
-      history.replaceState({ screen: 'screen-shelf' }, '');
-    } else {
-      // Show target detail screen, keep shelf visible
-      detailScreens.forEach(s => s.classList.remove('active'));
-      placeholder.classList.remove('active');
-      document.getElementById(id).classList.add('active');
-      document.getElementById('screen-shelf').classList.add('active');
-      history.pushState({ screen: id }, '');
-    }
-  } else {
-    // Mobile: original single-screen behavior
-    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
-    document.getElementById(id).classList.add('active');
-    if (id === 'screen-shelf') {
-      renderShelf();
-      currentBookId = null;
-      history.replaceState({ screen: 'screen-shelf' }, '');
-    } else {
-      history.pushState({ screen: id }, '');
-    }
-  }
-
-  if (id !== 'screen-search') manualFormActive = false;
-  if (id === 'screen-search') {
-    manualFormActive = false;
-    document.querySelector('.search-mode-tabs').style.display = 'flex';
-    switchSearchMode('book');
-    const inp = document.getElementById('search-input');
-    inp.value = '';
-    document.getElementById('search-results').innerHTML = `<div class="search-hint"><div class="search-hint-icon">📚</div>Search for a book to add it to your shelf</div>`;
-    setTimeout(() => inp.focus(), 50);
-  }
-  if (id === 'screen-settings') { updateSettingsFields(); }
-}
-
-// Handle Android back gesture / browser back button
-// ── Modal history helpers ─────────────────────────────────────
-const modalIds = ['modal-add', 'modal-meta', 'modal-edit-book', 'modal-ask-ai'];
-let _closingViaPopstate = false;
-
-function openModalWithHistory(id) {
-  history.pushState({ modal: id }, '');
-  document.getElementById(id).classList.add('open');
-}
-
-function closeModalDirect(id) {
-  if (id === 'modal-add') {
-    if (typeof window.stopRecording === 'function') window.stopRecording();
-  }
-  document.getElementById(id).classList.remove('open');
-}
-
-window.addEventListener('popstate', (e) => {
-  // Check if a modal is open — close it first
-  for (const id of modalIds) {
-    const el = document.getElementById(id);
-    if (el && el.classList.contains('open')) {
-      _closingViaPopstate = true;
-      closeModalDirect(id);
-      if (id === 'modal-add') editingEntryId = null;
-      _closingViaPopstate = false;
-      return;
-    }
-  }
-
-  // If filter is active, back clears it (both mobile and desktop)
-  if (shelfFilterHasHistory) {
-    clearShelfFilter();
-    return;
-  }
-
-  if (isDesktop()) {
-    // On desktop, back = deselect (show placeholder)
-    const detailScreens = document.querySelectorAll('#panel-detail > .screen');
-    const hasActive = Array.from(detailScreens).some(s => s.classList.contains('active'));
-    if (hasActive) {
-      detailScreens.forEach(s => s.classList.remove('active'));
-      document.getElementById('detail-placeholder').classList.add('active');
-      currentBookId = null;
-      renderShelf();
-    }
-  } else {
-    const active = document.querySelector('.screen.active');
-    if (active && active.id !== 'screen-shelf') {
-      showScreen('screen-shelf');
-    }
-  }
-});
-
-let shelfFilterHasHistory = false;
-
-function onShelfFilterInput() {
-  const q = document.getElementById('shelf-search-input').value.trim();
-  if (q && !shelfFilterHasHistory) {
-    // Push a state so back gesture can clear the filter
-    history.pushState({ screen: 'screen-shelf', filtering: true }, '');
-    shelfFilterHasHistory = true;
-  } else if (!q && shelfFilterHasHistory) {
-    shelfFilterHasHistory = false;
-  }
-  renderShelf();
-}
-
-function clearShelfFilter() {
-  const inp = document.getElementById('shelf-search-input');
-  if (inp.value.trim()) {
-    inp.value = '';
-    shelfFilterHasHistory = false;
-    renderShelf();
-  }
-}
-
-function openSearchWithQuery(q) {
-  showScreen('screen-search');
-  const inp = document.getElementById('search-input');
-  inp.value = q;
-  searchBooks(q);
-}
-
-function addBookFromShelf() {
-  const q = (document.getElementById('shelf-search-input').value || '').trim();
-  if (q) {
-    openSearchWithQuery(q);
-  } else {
-    showScreen('screen-search');
-  }
-}
-
-function openBook(bookId) {
-  currentBookId = bookId;
-  currentTab = 'quotes';
-  renderBookDetail();
-  showScreen('screen-book');
-  // Update selection highlight on desktop
-  if (isDesktop()) renderShelf();
-}
-
-// ═══════════════════════════════════════════════
-// SHELF
-// ═══════════════════════════════════════════════
-function bookCardHTML(book, q) {
-  const count = db.entries.filter(e => e.bookId === book.id && e.type === 'quote').length;
-  const isQuoteBook = book.kind === 'quote_book';
-  const safeCover = !isQuoteBook ? sanitizeStoredCoverUrl(book.cover) : '';
-  const coverHtml = safeCover
-    ? `<img class="book-cover" src="${esc(safeCover)}" alt="" loading="lazy">`
-    : '';
-  const placeholderStyle = safeCover ? 'display:none' : '';
-  const placeholderIcon = isQuoteBook ? '📓' : '📗';
-  const placeholderCls = isQuoteBook ? ' quote-book-cover' : '';
-  const selectedCls = (isDesktop() && currentBookId === book.id) ? ' selected' : '';
-  const authorSubtitle = isQuoteBook ? '<span class="quote-book-tag">Quote Collection</span>' : highlight(book.author, q);
-  return `<div class="book-card${selectedCls}" data-book-id="${esc(book.id)}">
-    <div class="book-cover-wrap">
-      ${coverHtml}
-      <div class="book-cover-placeholder${placeholderCls}" style="${placeholderStyle}">${placeholderIcon}</div>
-    </div>
-    <div class="book-info">
-      <div>
-        <div class="book-title">${highlight(book.title, q)}</div>
-        <div class="book-author">${authorSubtitle}</div>
-      </div>
-      <div class="book-meta">
-        <span class="quote-count">${count} quote${count !== 1 ? 's' : ''}</span>
-      </div>
-    </div>
-    <button class="btn-add-quick" data-action="quick-add" data-book-id="${esc(book.id)}" title="Add quote">+</button>
-  </div>`;
-}
-
-// The shelf doubles as a universal search: with no query it's the book shelf;
-// with a query it renders grouped Books / Quotes / Notes matches in place.
-function renderShelf() {
-  db = loadData();
-  const el = document.getElementById('shelf-list');
-  const filterEl = document.getElementById('shelf-search-input');
-  const raw = filterEl ? filterEl.value.trim() : '';
-  const q = raw.toLowerCase();
-
-  // Sort books by most recent entry added.
-  const latestEntry = Object.create(null);
-  db.entries.forEach(e => {
-    if (!latestEntry[e.bookId] || e.createdAt > latestEntry[e.bookId]) latestEntry[e.bookId] = e.createdAt;
-  });
-  const books = [...db.books].sort((a,b) => (latestEntry[b.id]||b.addedAt||0) - (latestEntry[a.id]||a.addedAt||0));
-
-  // ── No query: the book shelf ──
-  if (!q) {
-    if (!books.length) {
-      el.innerHTML = `<div class="shelf-empty">
-        <div class="shelf-empty-icon">📖</div>
-        <h3>Your shelf is empty</h3>
-        <p>Tap <strong>+</strong> to search for a book and start logging quotes.</p>
-      </div>`;
-      return;
-    }
-    el.innerHTML = books.map(b => bookCardHTML(b, '')).join('');
-    return;
-  }
-
-  // ── Query: universal grouped search (each section matches its own text) ──
-  const matchBooks = books.filter(b =>
-    String(b.title || '').toLowerCase().includes(q) ||
-    String(b.author || '').toLowerCase().includes(q) ||
-    String(b.year || '').includes(q)
-  );
-  const byRecent = (a,b) => (b.createdAt || 0) - (a.createdAt || 0);
-  const matchQuotes = db.entries
-    .filter(e => e.type === 'quote' && (
-      String(e.text || '').toLowerCase().includes(q) ||
-      String(e.author || '').toLowerCase().includes(q) ||
-      String(e.source || '').toLowerCase().includes(q) ||
-      String(e.url || '').toLowerCase().includes(q) ||
-      String(e.location || '').toLowerCase().includes(q)
-    ))
-    .sort(byRecent);
-  const matchNotes = db.entries
-    .filter(e => e.type === 'note' && String(e.text || '').toLowerCase().includes(q))
-    .sort(byRecent);
-
-  if (!matchBooks.length && !matchQuotes.length && !matchNotes.length) {
-    const qe = esc(raw);
-    el.innerHTML = `<div class="shelf-empty">
-      <div class="shelf-empty-icon">🔍</div>
-      <h3>Nothing matches &ldquo;${qe}&rdquo;</h3>
-      <p>Not on your shelf yet?</p>
-      <button class="btn-primary" data-action="search-shelf-query">Search for &ldquo;${qe}&rdquo;</button>
-    </div>`;
-    return;
-  }
-
-  const bookById = Object.create(null);
-  db.books.forEach(b => { bookById[b.id] = b; });
-  const refHTML = (e) => {
-    const b = bookById[e.bookId];
-    if (!b) return '';
-    const attr = getEntryAttribution(e, b);
-    if (b.kind === 'quote_book') {
-      const label = attr.primary ? highlight(attr.primary, q) : '';
-      return label
-        ? `<div class="quote-book-ref">— ${label} <span style="opacity:0.6">(${highlight(b.title, q)})</span></div>`
-        : `<div class="quote-book-ref">— ${highlight(b.title, q)}</div>`;
-    }
-    return `<div class="quote-book-ref">— ${highlight(b.title, q)}${b.author ? ', ' + highlight(b.author, q) : ''}</div>`;
-  };
-  const resultHTML = (e, cls) => `<div class="search-result${cls}" data-book-id="${esc(e.bookId)}">
-    <div class="search-result-text">${highlight(e.text, q)}</div>
-    ${refHTML(e)}
-  </div>`;
-
-  let html = '';
-  if (matchBooks.length) {
-    html += `<div class="search-section-label">Books · ${matchBooks.length}</div>`;
-    html += matchBooks.map(b => bookCardHTML(b, q)).join('');
-  }
-  if (matchQuotes.length) {
-    html += `<div class="search-section-label">Quotes · ${matchQuotes.length}</div>`;
-    html += matchQuotes.map(e => resultHTML(e, '')).join('');
-  }
-  if (matchNotes.length) {
-    html += `<div class="search-section-label">Notes · ${matchNotes.length}</div>`;
-    html += matchNotes.map(e => resultHTML(e, ' search-result-note')).join('');
-  }
-  el.innerHTML = html;
-}
-
-function quickAddQuote(bookId) {
-  currentBookId = bookId;
-  openAddModal();
-}
-
-// ═══════════════════════════════════════════════
-// BOOK SEARCH
-// ═══════════════════════════════════════════════
-let _metaCandidates = [];
-let _searchResultItems = [];
-
-document.getElementById('search-input').addEventListener('input', function() {
-  if (manualFormActive) return;
-  clearTimeout(searchTimer);
-  const q = this.value.trim();
-  if (!q) {
-    _searchResultItems = [];
-    document.getElementById('search-results').innerHTML = `<div class="search-hint"><div class="search-hint-icon">📚</div>Search for a book to add it to your shelf</div>`;
-    return;
-  }
-  document.getElementById('search-results').innerHTML = `<div class="spinner"><span class="spin">⟳</span> Searching…</div>`;
-  searchTimer = setTimeout(() => searchBooks(q), 400);
-});
-
-// Focus search input when screen is shown
-document.getElementById('screen-search').addEventListener('transitionend', () => {
-  if (document.getElementById('screen-search').classList.contains('active')) {
-    document.getElementById('search-input').focus();
-  }
-});
-
-async function findMetadata() {
-  db = loadData();
-  const book = db.books.find(b => b.id === currentBookId);
-  if (!book) return;
-
-  const body = document.getElementById('modal-meta-body');
-  _metaCandidates = [];
-  body.innerHTML = `<div class="spinner"><span class="spin">⟳</span> Searching for "${esc(book.title)}"…</div>`;
-  openModalWithHistory('modal-meta');
-
-  const q = [book.title, book.author].filter(Boolean).join(' ');
-  const merged = await fetchBookResults(q, 8);
-
-  if (!merged.length) {
-    body.innerHTML = `<div class="search-hint">No matches found. Try editing the book title and searching again.</div>`;
-    return;
-  }
-
-  _metaCandidates = merged.map(item => ({
-    googleId: item.id,
-    title: item.title,
-    author: item.author,
-    year: item.year,
-    cover: sanitizeHttpsCoverUrl(item.cover),
-    source: item.source
-  }));
-
-  body.innerHTML = `<div style="font-size:13px;color:var(--muted);margin-bottom:12px">Select the correct edition to import its cover and metadata:</div>` +
-    _metaCandidates.map((item, i) => {
-      const coverHtml = item.cover
-        ? `<img class="meta-candidate-cover" src="${esc(item.cover)}" alt=""><div class="meta-candidate-placeholder" style="display:none">📗</div>`
-        : `<div class="meta-candidate-placeholder">📗</div>`;
-      return `<div class="meta-candidate" data-action="import-meta" data-idx="${i}">
-        ${coverHtml}
-        <div class="meta-candidate-info">
-          <div class="meta-candidate-title">${esc(item.title)}</div>
-          ${item.author ? `<div class="meta-candidate-author">${esc(item.author)}</div>` : ''}
-          ${item.year ? `<div class="meta-candidate-year">${esc(item.year)}</div>` : ''}
-          <div style="font-size:11px;color:var(--warm-mid);margin-top:2px">${esc(item.source)}</div>
-        </div>
-        <div class="meta-check">›</div>
-      </div>`;
-    }).join('');
-}
-
-function importMetadata(payload) {
-  if (!payload || typeof payload !== 'object') return;
-  db = loadData();
-  const book = db.books.find(b => b.id === currentBookId);
-  if (!book) return;
-  const updates = { googleId: payload.googleId, cover: sanitizeHttpsCoverUrl(payload.cover) };
-  if (payload.author) updates.author = payload.author;
-  if (payload.year) updates.year = payload.year;
-  applyOp('update-book', currentBookId, updates);
-  db = loadData();
-  history.back();
-  showToast('Metadata imported!');
-  renderBookDetail();
-}
-
-// ── Fetch books in parallel from Google Books & Open Library ────
-async function fetchBookResults(query, limit = 10) {
-  const q = encodeURIComponent(query.trim());
-  const gbUrl = `https://www.googleapis.com/books/v1/volumes?q=${q}&maxResults=${limit}&fields=items(id,volumeInfo(title,authors,publishedDate,imageLinks))`;
-  const olUrl = `https://openlibrary.org/search.json?q=${q}&limit=${limit}&fields=key,title,author_name,first_publish_year,cover_i,cover_edition_key`;
-
-  const [gbResult, olResult] = await Promise.allSettled([
-    fetch(gbUrl).then(r => r.json()).catch(() => null),
-    fetch(olUrl).then(r => r.json()).catch(() => null)
-  ]);
-
-  const gbItems = (gbResult.status === 'fulfilled' && gbResult.value?.items) ? gbResult.value.items.map(normaliseGoogle) : [];
-  const olItems = (olResult.status === 'fulfilled' && olResult.value?.docs) ? olResult.value.docs.map(normaliseOL) : [];
-
-  return dedupeResults([...gbItems, ...olItems]).filter(i => i.title);
-}
-
-async function searchBooks(q) {
-  const el = document.getElementById('search-results');
-  _searchResultItems = [];
-  el.innerHTML = `<div class="spinner"><span class="spin">⟳</span> Searching…</div>`;
-
-  const merged = await fetchBookResults(q, 12);
-
-  if (!merged.length) {
-    el.innerHTML = `<div class="search-hint"><div class="search-hint-icon">🔍</div>No books found. Try a different search.</div>` + manualEntryFooter();
-    return;
-  }
-  renderSearchResults(merged);
-}
-
-function manualEntryFooter() {
-  return `<div class="manual-add-bar" data-action="show-manual-form">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
-    </svg>
-    Can't find it? Add manually
-  </div>`;
-}
-
-function showManualForm() {
-  manualFormActive = true;
-  const q = document.getElementById('search-input').value.trim();
-  // Swap panels — search input is now hidden, no focus stealing
-  document.getElementById('search-panel').style.display = 'none';
-  document.querySelector('.search-mode-tabs').style.display = 'none';
-  const panel = document.getElementById('manual-panel');
-  panel.style.display = 'block';
-  // Pre-fill title from search query
-  document.getElementById('manual-title').value = q;
-  document.getElementById('manual-author').value = '';
-  document.getElementById('manual-year').value = '';
-  setTimeout(() => document.getElementById('manual-title').focus(), 100);
-}
-
-function hideManualPanel() {
-  manualFormActive = false;
-  document.getElementById('manual-panel').style.display = 'none';
-  document.getElementById('collection-panel').style.display = 'none';
-  document.getElementById('search-panel').style.display = 'flex';
-  document.querySelector('.search-mode-tabs').style.display = 'flex';
-  // Re-run last search if there was one
-  const q = document.getElementById('search-input').value.trim();
-  if (q) searchBooks(q);
-  setTimeout(() => document.getElementById('search-input').focus(), 50);
-}
-
-function switchSearchMode(mode) {
-  const isBook = mode === 'book';
-  document.getElementById('btn-mode-book').classList.toggle('active', isBook);
-  document.getElementById('btn-mode-collection').classList.toggle('active', !isBook);
-  document.getElementById('search-screen-title').textContent = isBook ? 'Add a Book' : 'New Quote Collection';
-  document.getElementById('manual-panel').style.display = 'none';
-
-  if (isBook) {
-    document.getElementById('collection-panel').style.display = 'none';
-    document.getElementById('search-panel').style.display = 'flex';
-    const inp = document.getElementById('search-input');
-    setTimeout(() => inp.focus(), 50);
-  } else {
-    document.getElementById('search-panel').style.display = 'none';
-    document.getElementById('collection-panel').style.display = 'block';
-    const inp = document.getElementById('collection-title');
-    setTimeout(() => inp.focus(), 50);
-  }
-}
-
-function addQuoteBook() {
-  const title = (document.getElementById('collection-title').value || '').trim();
-  if (!title) { showToast('Please enter a collection title'); return; }
-  const bookId = 'b_' + Date.now();
-  applyOp('add-book', bookId, {
-    kind: 'quote_book',
-    title,
-    author: '',
-    year: '',
-    cover: '',
-    addedAt: Date.now()
-  });
-  setLastAccessed(bookId);
-  db = loadData();
-  document.getElementById('collection-title').value = '';
-  showToast('Collection created!');
-  openBook(bookId);
-}
-
-function addBookManually() {
-  const title = (document.getElementById('manual-title').value || '').trim();
-  if (!title) { showToast('Please enter a title'); return; }
-  const author = (document.getElementById('manual-author').value || '').trim();
-  let year = (document.getElementById('manual-year').value || '').trim();
-  year = year.replace(/[^\d-]/g, '').slice(0, 10);
-  const bookId = 'b_' + Date.now();
-  applyOp('add-book', bookId, {
-    googleId: null,
-    title,
-    author: author || '',
-    year: year || '',
-    cover: '',
-    addedAt: Date.now()
-  });
-  setLastAccessed(bookId);
-  db = loadData();
-  showToast('Added to shelf!');
-  openBook(bookId);
-}
-
-function renderSearchResults(items) {
-  const el = document.getElementById('search-results');
-  _searchResultItems = items.map(item => ({
-    id: item.id,
-    title: item.title,
-    author: item.author,
-    year: item.year,
-    cover: sanitizeHttpsCoverUrl(item.cover),
-    source: item.source
-  }));
-  el.innerHTML = _searchResultItems.map((item, i) => {
-    const coverHtml = item.cover
-      ? `<img class="result-cover" src="${esc(item.cover)}" alt="" loading="lazy"><div class="result-cover-placeholder" style="display:none">📗</div>`
-      : `<div class="result-cover-placeholder">📗</div>`;
-    return `<div class="search-result-item" data-action="add-search-book" data-idx="${i}">
-      ${coverHtml}
-      <div class="result-info">
-        <div class="result-title">${esc(item.title)}</div>
-        <div class="result-author">${esc(item.author)}</div>
-        ${item.year ? `<div class="result-year">${esc(item.year)}</div>` : ''}
-        <div style="font-size:11px;color:var(--warm-mid);margin-top:2px">${esc(item.source)}</div>
-      </div>
-    </div>`;
-  }).join('') + manualEntryFooter();
-}
-
-function addBookFromSearch(bookData) {
-  if (!bookData || typeof bookData !== 'object') return;
-  db = loadData();
-  // Check if already exists
-  const existing = db.books.find(b => b.googleId === bookData.id);
-  if (existing) {
-    showToast('Already on your shelf!');
-    openBook(existing.id);
-    return;
-  }
-  const bookId = 'b_' + Date.now();
-  applyOp('add-book', bookId, {
-    googleId: bookData.id,
-    title: bookData.title,
-    author: bookData.author,
-    year: bookData.year,
-    cover: sanitizeHttpsCoverUrl(bookData.cover),
-    addedAt: Date.now()
-  });
-  setLastAccessed(bookId);
-  db = loadData();
-  document.getElementById('search-input').value = '';
-  showToast('Added to shelf!');
-  openBook(bookId);
-}
-
-// ═══════════════════════════════════════════════
-// BOOK DETAIL
-// ═══════════════════════════════════════════════
-function renderBookDetail() {
-  db = loadData();
-  const book = db.books.find(b => b.id === currentBookId);
-  if (!book) return;
-
-  const isQuoteBook = book.kind === 'quote_book';
-
-  if (isQuoteBook) {
-    const count = db.entries.filter(e => e.bookId === book.id && e.type === 'quote').length;
-    document.getElementById('book-hero').innerHTML = `
-      <div class="book-hero-cover-placeholder quote-book-cover" style="cursor:default">📓</div>
-      <div class="book-hero-info">
-        <div class="book-hero-title" style="cursor:default">${esc(book.title)}</div>
-        <div class="book-hero-author" style="cursor:default;color:var(--md-primary);font-weight:500">Quote Collection</div>
-        <div class="book-hero-year">${count} quote${count !== 1 ? 's' : ''}</div>
-        <div class="book-hero-actions">
-          <button class="meta-btn" data-action="edit-book">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-            </svg>
-            Edit title
-          </button>
-        </div>
-      </div>`;
-    document.getElementById('modal-book-title').textContent = book.title || '';
-    renderBookContent();
-    return;
-  }
-
-  const safeCover = sanitizeStoredCoverUrl(book.cover);
-  const coverHtml = safeCover
-    ? `<img class="book-hero-cover" src="${esc(safeCover)}" alt=""><div class="book-hero-cover-placeholder" style="display:none">📗</div>`
-    : `<div class="book-hero-cover-placeholder" data-action="pick-cover" title="Tap to set cover image">📗</div>`;
-  const startedLabel = book.startedAt ? formatDate(book.startedAt) : '';
-  document.getElementById('book-hero').innerHTML = `
-    ${coverHtml}
-    <div class="book-hero-info">
-      <a class="book-hero-title" href="https://www.google.com/search?q=${encodeURIComponent((book.title || '') + ' book')}" target="_blank" rel="noopener noreferrer">${esc(book.title)}</a>
-      <a class="book-hero-author" href="https://www.google.com/search?q=${encodeURIComponent(book.author || '')}" target="_blank" rel="noopener noreferrer">${esc(book.author)}</a>
-      ${book.year ? `<div class="book-hero-year">${esc(book.year)}</div>` : ''}
-      ${startedLabel ? `<div class="book-hero-year">Started ${esc(startedLabel)}</div>` : ''}
-      <div class="book-hero-actions">
-        <button class="meta-btn" data-action="edit-book">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-          </svg>
-          Edit
-        </button>
-        <button class="meta-btn" data-action="find-metadata">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-          </svg>
-          Find metadata
-        </button>
-      </div>
-    </div>`;
-
-  document.getElementById('modal-book-title').textContent = book.title || '';
-  renderBookContent();
-}
-
-function openBookEdit() {
-  db = loadData();
-  const book = db.books.find(b => b.id === currentBookId);
-  if (!book) return;
-  const isQuoteBook = book.kind === 'quote_book';
-
-  document.getElementById('edit-book-title').value = book.title || '';
-  document.getElementById('edit-book-author').value = book.author || '';
-  document.getElementById('edit-book-year').value = book.year || '';
-  document.getElementById('edit-book-started').value = formatDateInput(book.startedAt);
-
-  document.getElementById('edit-author-group').style.display = isQuoteBook ? 'none' : '';
-  document.getElementById('edit-year-group').style.display = isQuoteBook ? 'none' : '';
-  document.getElementById('edit-started-group').style.display = isQuoteBook ? 'none' : '';
-  document.getElementById('modal-edit-book-title').textContent = isQuoteBook ? 'Edit Collection' : 'Edit Book';
-
-  openModalWithHistory('modal-edit-book');
-}
-
-function saveBookEdit() {
-  db = loadData();
-  const book = db.books.find(b => b.id === currentBookId);
-  if (!book) return;
-  const isQuoteBook = book.kind === 'quote_book';
-
-  const patch = {
-    title: document.getElementById('edit-book-title').value.trim() || book.title
-  };
-  if (!isQuoteBook) {
-    const startedVal = document.getElementById('edit-book-started').value;
-    patch.author = document.getElementById('edit-book-author').value.trim();
-    patch.year = document.getElementById('edit-book-year').value.trim().replace(/[^\d-]/g, '').slice(0, 10);
-    patch.startedAt = startedVal ? new Date(startedVal + 'T00:00:00').getTime() : '';
-  }
-  applyOp('update-book', currentBookId, patch);
-  db = loadData();
-  history.back();
-  renderBookDetail();
-  renderShelf();
-  showToast(isQuoteBook ? 'Collection updated!' : 'Book updated!');
-}
-
-function switchTab(tab) {
-  currentTab = tab;
-  document.getElementById('tab-quotes').classList.toggle('active', tab === 'quotes');
-  document.getElementById('tab-notes').classList.toggle('active', tab === 'notes');
-  renderBookContent();
-}
-
-function renderBookContent() {
-  db = loadData();
-  const type = currentTab === 'quotes' ? 'quote' : 'note';
-  const entries = db.entries.filter(e => e.bookId === currentBookId && e.type === type);
-  const el = document.getElementById('book-content');
-
-  if (!entries.length) {
-    el.innerHTML = `<div class="quotes-empty">
-      <div class="quotes-empty-icon">${type === 'quote' ? '💬' : '📝'}</div>
-      No ${currentTab} yet. Tap <strong>+</strong> to add one.
-    </div>`;
-    return;
-  }
-
-  const sorted = [...entries].sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-  if (type === 'quote') {
-    el.innerHTML = `<div class="section-label">${entries.length} quote${entries.length !== 1 ? 's' : ''}</div>` +
-      sorted.map(e => {
-        let metaHtml = '';
-        const attr = getEntryAttribution(e, db.books.find(b => b.id === currentBookId));
-        if (attr.authorSource) {
-          metaHtml += `<div class="quote-attribution">— ${esc(attr.authorSource)}</div>`;
-        } else if (attr.location) {
-          metaHtml += `<div class="quote-location">📍 ${esc(attr.location)}</div>`;
-        }
-        if (attr.url) {
-          const safeUrl = sanitizeQuoteUrl(attr.url);
-          if (safeUrl) {
-            const domain = formatUrlDomain(safeUrl);
-            metaHtml += `<div class="quote-link"><a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">🔗 ${esc(domain)}</a></div>`;
-          }
-        }
-        const eid = esc(e.id);
-        return `
-        <div class="quote-card" data-action="edit-entry" data-id="${eid}">
-          <button class="quote-delete" data-action="delete-entry" data-id="${eid}" title="Delete">✕</button>
-          <div class="quote-text">${esc(e.text)}</div>
-          ${metaHtml}
-          ${e.userAdded ? `<div class="quote-date">${esc(formatDate(e.createdAt))}</div>` : ''}
-          <button class="quote-copy" data-action="copy-quote" data-id="${eid}" title="Copy quote"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>
-        </div>`;
-      }).join('');
-  } else {
-    el.innerHTML = `<div class="section-label">${entries.length} note${entries.length !== 1 ? 's' : ''}</div>` +
-      sorted.map(e => {
-        const eid = esc(e.id);
-        return `
-        <div class="note-card" data-action="edit-entry" data-id="${eid}">
-          <button class="note-delete" data-action="delete-entry" data-id="${eid}" title="Delete">✕</button>
-          <div class="note-text">${esc(e.text)}</div>
-          ${e.userAdded ? `<div class="note-date">${esc(formatDate(e.createdAt))}</div>` : ''}
-        </div>`;
-      }).join('');
-  }
-}
-
-function deleteCurrentBook() {
-  db = loadData();
-  const book = db.books.find(b => b.id === currentBookId);
-  if (!book) return;
-  const isQuoteBook = book.kind === 'quote_book';
-  const label = isQuoteBook ? 'collection' : 'book';
-  if (!confirm(`Remove "${book.title}" and all its quotes from your shelf?`)) return;
-  const entriesToDelete = db.entries.filter(e => e.bookId === currentBookId);
-  const ops = entriesToDelete.map(e => ({ opType: 'delete-entry', entityId: e.id, data: {} }));
-  ops.push({ opType: 'delete-book', entityId: currentBookId, data: {} });
-  applyOps(ops);
-  db = loadData();
-  showScreen('screen-shelf');
-}
-
-function copyQuote(id) {
-  db = loadData();
-  const entry = db.entries.find(e => e.id === id);
-  if (!entry) return;
-  const book = db.books.find(b => b.id === entry.bookId);
-  const attr = getEntryAttribution(entry, book);
-
-  let source = '';
-  if (attr.isQuoteBook) {
-    if (attr.authorSource) {
-      source = `\n— ${attr.authorSource}${attr.url ? ` (${attr.url})` : ''}`;
-    } else if (attr.location) {
-      source = `\n— ${attr.location}`;
-    }
-  } else if (book) {
-    source = `\n— ${attr.primary}`;
-  }
-
-  navigator.clipboard.writeText(`"${entry.text}"${source}`)
-    .then(() => showToast('Copied!'))
-    .catch(() => showToast('Could not copy'));
-}
-
-function deleteEntry(id) {
-  db = loadData();
-  const entry = db.entries.find(e => e.id === id);
-  if (!entry) return;
-  const label = entry.type === 'quote' ? 'quote' : 'note';
-  const text = String(entry.text || '');
-  const preview = text.length > 60 ? text.substring(0, 60) + '…' : text;
-  if (!confirm(`Delete this ${label}?\n\n"${preview}"`)) return;
-  applyOp('delete-entry', id, {});
-  db = loadData();
-  renderBookContent();
-  renderShelf();
-  const book = db.books.find(b => b.id === entry.bookId);
-  if (book && book.kind === 'quote_book') renderBookDetail();
-}
-
-// ═══════════════════════════════════════════════
-// ADD MODAL
-// ═══════════════════════════════════════════════
-function openAddModal() {
-  editingEntryId = null;
-  entryType = 'quote';
-  db = loadData();
-  const book = currentBookId ? db.books.find(b => b.id === currentBookId) : null;
-  const isQuoteBook = book?.kind === 'quote_book';
-
-  setType('quote');
-  document.getElementById('entry-text').value = '';
-  document.getElementById('entry-location').value = '';
-  document.getElementById('entry-author').value = '';
-  document.getElementById('entry-source').value = '';
-  document.getElementById('entry-url').value = '';
-  document.getElementById('move-group').style.display = 'none';
-  document.getElementById('btn-save').textContent = 'Save Quote';
-
-  openModalWithHistory('modal-add');
-  document.querySelector('.type-toggle').style.display = '';
-  updateOCRVisibility();
-  if (!isQuoteBook) populateLocationSuggestions();
-  setTimeout(() => document.getElementById('entry-text').focus(), 200);
-
-  // Set modal title to book/collection name
-  if (book) {
-    const title = String(book.title || '');
-    document.getElementById('modal-book-title').textContent = title.length > 28 ? title.substring(0,28) + '…' : title;
-  }
-}
-
-function openEditModal(id) {
-  db = loadData();
-  const entry = db.entries.find(e => e.id === id);
-  if (!entry) return;
-
-  editingEntryId = id;
-  currentBookId = entry.bookId;
-  entryType = entry.type;
-
-  const book = db.books.find(b => b.id === currentBookId);
-  const isQuoteBook = book?.kind === 'quote_book';
-
-  setType(entry.type);
-
-  document.getElementById('entry-text').value = entry.text || '';
-  document.getElementById('entry-location').value = entry.location || '';
-  document.getElementById('entry-author').value = entry.author || '';
-  document.getElementById('entry-source').value = entry.source || '';
-  document.getElementById('entry-url').value = entry.url || '';
-
-  // Setup move-group if editing in a quote book
-  const moveGroup = document.getElementById('move-group');
-  const bookSelect = document.getElementById('entry-book-id');
-  if (isQuoteBook) {
-    const quoteBooks = db.books.filter(b => b.kind === 'quote_book');
-    if (quoteBooks.length > 1) {
-      bookSelect.innerHTML = quoteBooks.map(b => 
-        `<option value="${esc(b.id)}" ${b.id === currentBookId ? 'selected' : ''}>${esc(b.title)}</option>`
-      ).join('');
-      moveGroup.style.display = 'block';
-    } else {
-      moveGroup.style.display = 'none';
-    }
-  } else {
-    moveGroup.style.display = 'none';
-  }
-
-  document.querySelector('.type-toggle').style.display = 'none';
-  document.getElementById('modal-book-title').textContent = 'Edit ' + (entry.type === 'quote' ? 'Quote' : 'Note');
-  document.getElementById('btn-save').textContent = 'Save Changes';
-  openModalWithHistory('modal-add');
-  updateOCRVisibility();
-  if (!isQuoteBook) populateLocationSuggestions();
-  setTimeout(() => document.getElementById('entry-text').focus(), 200);
-}
-
-function closeModal() {
-  if (typeof window.stopRecording === 'function') window.stopRecording();
-  if (_closingViaPopstate) {
-    closeModalDirect('modal-add');
-  } else {
-    history.back();
-  }
-  editingEntryId = null;
-}
-
-function setType(type) {
-  entryType = type;
-  document.getElementById('type-quote').classList.toggle('active', type === 'quote');
-  document.getElementById('type-note').classList.toggle('active', type === 'note');
-  document.getElementById('text-label').textContent = type === 'quote' ? 'Quote text' : 'Your note';
-  document.getElementById('entry-text').placeholder = type === 'quote' ? 'Paste or type the quote…' : 'Write your thought…';
-
-  const book = currentBookId ? db.books.find(b => b.id === currentBookId) : null;
-  const isQuoteBook = book?.kind === 'quote_book';
-
-  if (isQuoteBook) {
-    document.getElementById('location-group').style.display = 'none';
-    document.getElementById('quote-book-fields').style.display = type === 'quote' ? 'block' : 'none';
-  } else {
-    document.getElementById('quote-book-fields').style.display = 'none';
-    document.getElementById('location-group').style.display = type === 'quote' ? '' : 'none';
-  }
-
-  if (!editingEntryId) document.getElementById('btn-save').textContent = type === 'quote' ? 'Save Quote' : 'Save Note';
-  updateOCRVisibility();
-}
-
-function saveEntry() {
-  const text = document.getElementById('entry-text').value.trim();
-  if (!text) { showToast('Please enter some text'); return; }
-
-  db = loadData();
-
-  if (!currentBookId) { showToast('No book selected'); return; }
-
-  const book = db.books.find(b => b.id === currentBookId);
-  const isQuoteBook = book?.kind === 'quote_book';
-
-  let author = '';
-  let source = '';
-  let url = '';
-  let location = '';
-
-  if (entryType === 'quote') {
-    if (isQuoteBook) {
-      author = document.getElementById('entry-author').value.trim();
-      source = document.getElementById('entry-source').value.trim();
-      url = document.getElementById('entry-url').value.trim();
-      if (editingEntryId) {
-        const existing = db.entries.find(e => e.id === editingEntryId);
-        location = existing?.location || '';
-      }
-    } else {
-      location = document.getElementById('entry-location').value.trim();
-    }
-  }
-
-  if (editingEntryId) {
-    const entry = db.entries.find(e => e.id === editingEntryId);
-    if (!entry) { showToast('Entry not found'); return; }
-
-    let targetBookId = currentBookId;
-    const moveGroup = document.getElementById('move-group');
-    if (isQuoteBook && moveGroup && moveGroup.style.display !== 'none') {
-      const select = document.getElementById('entry-book-id');
-      if (select && select.value) targetBookId = select.value;
-    }
-
-    const patch = {
-      text,
-      bookId: targetBookId
-    };
-    if (entryType === 'quote') {
-      if (isQuoteBook) {
-        patch.author = author;
-        patch.source = source;
-        patch.url = url;
-      } else {
-        patch.location = location;
-      }
-    }
-    applyOp('update-entry', editingEntryId, patch);
-    if (targetBookId !== currentBookId) {
-      currentBookId = targetBookId;
-    }
-    db = loadData();
-    closeModal();
-    showToast('Changes saved!');
-  } else {
-    const entryId = 'e_' + Date.now();
-    const now = Date.now();
-    const data = {
-      bookId: currentBookId,
-      type: entryType,
-      text,
-      createdAt: now,
-      userAdded: true
-    };
-    if (entryType === 'quote') {
-      if (isQuoteBook) {
-        data.author = author;
-        data.source = source;
-        data.url = url;
-        data.location = '';
-      } else {
-        data.location = location;
-      }
-    }
-    applyOp('add-entry', entryId, data);
-    setLastAccessed(currentBookId);
-    if (book && !book.startedAt && !isQuoteBook) {
-      applyOp('update-book', currentBookId, { startedAt: now });
-    }
-    db = loadData();
-    closeModal();
-    showToast(`${entryType === 'quote' ? 'Quote' : 'Note'} saved!`);
-  }
-
-  renderShelf();
-  if (document.getElementById('screen-book').classList.contains('active')) {
-    switchTab(entryType === 'quote' ? 'quotes' : 'notes');
-    renderBookDetail();
-  }
-}
-
-function populateLocationSuggestions() {
-  const container = document.getElementById('location-suggestions');
-  if (!currentBookId) { container.innerHTML = ''; return; }
-  db = loadData();
-  const seen = new Set();
-  const locations = [];
-  db.entries
-    .filter(e => e.bookId === currentBookId && e.type === 'quote' && e.location)
-    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-    .forEach(e => {
-      if (!seen.has(e.location)) {
-        seen.add(e.location);
-        locations.push(e.location);
-      }
-    });
-  if (!locations.length) { container.innerHTML = ''; return; }
-  container.innerHTML = `<div class="location-suggestions-list">
-    <div class="location-suggestions-label">Previous locations</div>
-    ${locations.map(loc =>
-      `<button class="location-suggestion" type="button">${esc(loc)}</button>`
-    ).join('')}
-  </div>`;
-}
-
-// ── Delegated event listeners (MARG-01, MARG-02) ────────────────────────
-document.getElementById('shelf-list').addEventListener('click', (e) => {
-  const quickBtn = e.target.closest('[data-action="quick-add"]');
-  if (quickBtn) {
-    e.stopPropagation();
-    const bookId = quickBtn.dataset.bookId;
-    if (bookId) quickAddQuote(bookId);
-    return;
-  }
-  const searchBtn = e.target.closest('[data-action="search-shelf-query"]');
-  if (searchBtn) {
-    openSearchWithQuery(document.getElementById('shelf-search-input').value.trim());
-    return;
-  }
-  const bookTarget = e.target.closest('[data-book-id]');
-  if (bookTarget) {
-    const bookId = bookTarget.dataset.bookId;
-    if (bookId) openBook(bookId);
-  }
-});
-
-document.getElementById('modal-meta-body').addEventListener('click', (e) => {
-  const itemEl = e.target.closest('[data-action="import-meta"]');
-  if (!itemEl) return;
-  const idx = Number(itemEl.dataset.idx);
-  if (Number.isInteger(idx) && idx >= 0 && idx < _metaCandidates.length) {
-    importMetadata(_metaCandidates[idx]);
-  }
-});
-
-document.getElementById('search-results').addEventListener('click', (e) => {
-  const manualEl = e.target.closest('[data-action="show-manual-form"]');
-  if (manualEl) {
-    showManualForm();
-    return;
-  }
-  const itemEl = e.target.closest('[data-action="add-search-book"]');
-  if (!itemEl) return;
-  const idx = Number(itemEl.dataset.idx);
-  if (Number.isInteger(idx) && idx >= 0 && idx < _searchResultItems.length) {
-    addBookFromSearch(_searchResultItems[idx]);
-  }
-});
-
-document.getElementById('book-hero').addEventListener('click', (e) => {
-  const actionEl = e.target.closest('[data-action]');
-  if (!actionEl) return;
-  const action = actionEl.dataset.action;
-  if (action === 'pick-cover') document.getElementById('cover-file').click();
-  else if (action === 'edit-book') openBookEdit();
-  else if (action === 'find-metadata') findMetadata();
-});
-
-document.getElementById('book-content').addEventListener('click', (e) => {
-  if (e.target.closest('.quote-link a')) return;
-  const deleteBtn = e.target.closest('[data-action="delete-entry"]');
-  if (deleteBtn) {
-    e.stopPropagation();
-    const id = deleteBtn.dataset.id;
-    if (id) deleteEntry(id);
-    return;
-  }
-  const copyBtn = e.target.closest('[data-action="copy-quote"]');
-  if (copyBtn) {
-    e.stopPropagation();
-    const id = copyBtn.dataset.id;
-    if (id) copyQuote(id);
-    return;
-  }
-  const card = e.target.closest('[data-action="edit-entry"]');
-  if (card) {
-    const id = card.dataset.id;
-    if (id) openEditModal(id);
-  }
-});
-
-document.getElementById('location-suggestions').addEventListener('click', (e) => {
-  const btn = e.target.closest('.location-suggestion');
-  if (!btn) return;
-  const locInput = document.getElementById('entry-location');
-  locInput.value = btn.textContent;
-  locInput.focus();
-});
-
-document.getElementById('gh-settings-form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  if (typeof window.saveGitHubSettings === 'function') window.saveGitHubSettings();
-});
-
-// Capture-phase fallback for cover <img> load errors (replaces inline onerror)
-document.addEventListener('error', (e) => {
-  const img = e.target;
-  if (!img || img.tagName !== 'IMG') return;
-  if (img.matches('.book-cover, .book-hero-cover, .meta-candidate-cover, .result-cover')) {
-    img.style.display = 'none';
-    if (img.nextElementSibling) img.nextElementSibling.style.display = 'flex';
-  }
-}, true);
-
-// Close modals on overlay click
-document.getElementById('modal-add').addEventListener('click', function(e) {
-  if (e.target === this) closeModal();
-});
-document.getElementById('modal-meta').addEventListener('click', function(e) {
-  if (e.target === this) history.back();
-});
-
-// ═══════════════════════════════════════════════
-// UTILITIES (esc, formatDate, etc. imported from ./utils.mjs)
-// ═══════════════════════════════════════════════
 
 let toastTimer;
 function showToast(msg) {
@@ -3068,12 +1873,6 @@ function showToast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2000);
 }
 
-
-
-// GitHub sync state — SHAs and the network layer live in
-// shared/personal-sync.mjs (see module glue at the bottom of this file). What
-// stays here is the tiny pile of DOM-facing helpers that the module's 'log'
-// and 'status' events plug into.
 const GH_SETTINGS_KEY = 'marginalia_gh_settings';
 let syncLogLines = [];
 
@@ -3099,6 +1898,11 @@ function setSyncStatus(state, label) {
   lbl.textContent = label;
 }
 
+function scheduleSyncPush() {
+  const s = globalThis.marginaliaSync;
+  if (s) s.schedulePush();
+}
+
 function updateSettingsFields() {
   const s = loadGHSettings();
   const u = document.getElementById('gh-username');
@@ -3111,13 +1915,12 @@ function updateSettingsFields() {
     t.value = '';
     t.placeholder = s.token ? 'Token saved (leave blank to keep)' : 'github_pat_…';
   }
-  // OCR settings
   const eng = document.getElementById('ocr-engine');
-  if (eng) eng.value = loadOCREngine();
+  if (eng) eng.value = ocrUI.loadOCREngine();
   const aeng = document.getElementById('audio-engine');
-  if (aeng) aeng.value = loadAudioEngine();
-  updateGeminiKeyVisibility();
-  const hasGeminiKey = Boolean(loadGeminiKey());
+  if (aeng) aeng.value = ocrUI.loadAudioEngine();
+  ocrUI.updateGeminiKeyVisibility();
+  const hasGeminiKey = Boolean(ocrUI.loadGeminiKey());
   const gk = document.getElementById('gemini-key');
   if (gk) {
     gk.value = '';
@@ -3128,12 +1931,6 @@ function updateSettingsFields() {
   refreshPersistButton();
 }
 
-// Reflect the bucket's persisted-storage state on the Storage button. The
-// passive boot-time `navigator.storage.persist()` call (in the SW-registration
-// block) is sometimes denied because Chrome's auto-grant heuristic prefers a
-// call made inside a user gesture; this button is the user-gesture path, and
-// the function below keeps it disabled with a "Persistent ✓" label whenever
-// `persisted()` already says we're good.
 async function refreshPersistButton() {
   const btn = document.getElementById('btn-request-persistent');
   const status = document.getElementById('persist-status');
@@ -3185,144 +1982,145 @@ window.requestPersistent = async () => {
   status.style.display = 'block';
 };
 
-// ── Gemini settings & OCR pipeline (extracted to ./ocr-ui.mjs) ──
-const {
-  loadGeminiKey,
-  forgetGeminiKey,
-  loadOCREngine,
-  saveOCREngine,
-  loadAudioEngine,
-  saveAudioEngine,
-  updateGeminiKeyVisibility,
-  updateOCRVisibility,
-  startOCR,
-  wireEvents: wireOcrEvents,
-} = createOcrUI({
-  getEntryType: () => entryType,
+// ═══════════════════════════════════════════════
+// UI MODULE WIRING (Option A leaf modules)
+// ═══════════════════════════════════════════════
+const ocrUI = createOcrUI({
+  getEntryType: () => detailUI.getEntryType(),
   showToast,
   updateSettingsFields,
 });
 
-document.getElementById('cover-file').addEventListener('change', async function(e) {
-  const file = e.target.files[0];
-  if (!file) return;
-  e.target.value = '';
-  try {
-    const canvas = await downscaleImage(file, 400);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-    applyOp('update-book', currentBookId, { cover: dataUrl });
-    db = loadData();
-    renderBookDetail();
-    renderShelf();
-    showToast('Cover image set!');
-  } catch {
-    showToast('Could not load image');
-  }
+const searchUI = createSearchUI({
+  loadData,
+  getCurrentBookId: () => currentBookId,
+  applyOp,
+  setLastAccessed,
+  showToast,
+  openBook: (id) => shelfUI.openBook(id),
+  renderBookDetail: () => detailUI.renderBookDetail(),
+  openModalWithHistory: (id) => shelfUI.openModalWithHistory(id),
 });
 
-// Auto-sync after every applyOp. The module's schedulePush is installed as
-// globalThis.marginaliaSync once the module block at the bottom of this file
-// finishes loading. Until then (early boot), calls here are no-ops — safe,
-// because the module's own boot code will pull + push once it's ready.
-function scheduleSyncPush() {
-  const s = globalThis.marginaliaSync;
-  if (s) s.schedulePush();
-}
+const detailUI = createBookDetailUI({
+  loadData,
+  getCurrentBookId: () => currentBookId,
+  setCurrentBookId: (id) => { currentBookId = id; },
+  applyOp,
+  applyOps,
+  setLastAccessed,
+  showToast,
+  showScreen: (id) => shelfUI.showScreen(id),
+  renderShelf: () => shelfUI.renderShelf(),
+  openModalWithHistory: (id) => shelfUI.openModalWithHistory(id),
+  closeModalDirect: (id) => shelfUI.closeModalDirect(id),
+  isClosingViaPopstate: () => shelfUI.isClosingViaPopstate(),
+  updateOCRVisibility: () => ocrUI.updateOCRVisibility(),
+  findMetadata: () => searchUI.findMetadata(),
+  downscaleImage,
+});
 
+const shelfUI = createShelfUI({
+  loadData,
+  getCurrentBookId: () => currentBookId,
+  setCurrentBookId: (id) => { currentBookId = id; },
+  setCurrentTab: (tab) => detailUI.setCurrentTab(tab),
+  clearEditingEntry: () => detailUI.clearEditingEntry(),
+  renderBookDetail: () => detailUI.renderBookDetail(),
+  openAddModal: () => detailUI.openAddModal(),
+  searchBooks: (q) => searchUI.searchBooks(q),
+  resetSearchScreen: () => searchUI.resetSearchScreen(),
+  resetManualForm: () => searchUI.resetManualForm(),
+  updateSettingsFields,
+  showToast,
+});
 
-// ═══════════════════════════════════════════════
-// ASK CLAUDE
-// ═══════════════════════════════════════════════
-const AI_URLS = {
-  claude: 'https://claude.ai',
-  gemini: 'https://gemini.google.com'
-};
-
-function openAskAIModal() {
-  const quotes = db.entries.filter(e => e.type === 'quote');
-  if (!quotes.length) { showToast('No quotes to share yet.'); return; }
-  openModalWithHistory('modal-ask-ai');
-}
-
-function askAI(destination) {
-  history.back();
-
-  const quotes = db.entries.filter(e => e.type === 'quote');
-  const lines = quotes.map(e => {
-    const book = db.books.find(b => b.id === e.bookId);
-    const attr = getEntryAttribution(e, book);
-    return `- "${e.text}" — ${attr.context}`;
-  }).join('\n');
-
-  const prompt = `Here are all my saved book quotes:\n\n${lines}\n\nI'd love to discuss these with you. What patterns, themes, or ideas do you notice across them? Feel free to ask me questions too.`;
-
-  const url = AI_URLS[destination];
-  navigator.clipboard.writeText(prompt).then(() => {
-    showToast('Prompt copied — opening ' + (destination === 'claude' ? 'Claude' : 'Gemini'));
-    setTimeout(() => window.open(url, '_blank', 'noopener,noreferrer'), 600);
-  }).catch(() => {
-    window.open(url, '_blank', 'noopener,noreferrer');
-    showToast('Prompt could not be copied — paste manually');
+// Cross-tab synchronization (L6): merge ops/snapshot written by sibling tabs
+// instead of silently overwriting them on this tab's next save.
+if (USE_LS) {
+  window.addEventListener('storage', (e) => {
+    if (e.key === LAST_ACCESSED_KEY) {
+      lastAccessedMap = loadLastAccessed();
+      materializedCache = null;
+      loadData();
+      shelfUI.renderShelf();
+      return;
+    }
+    if (e.key === SNAPSHOT_LS_KEY) {
+      const incomingSnap = loadSnapshotFromStorage();
+      if (incomingSnap) {
+        const validated = validateSnapshot(incomingSnap, snapshot);
+        if (validated) snapshot = validated;
+      }
+    }
+    if (e.key === OPS_LS_KEY || e.key === SNAPSHOT_LS_KEY) {
+      const diskOps = loadOpsFromStorage();
+      const byId = new Map();
+      for (const op of diskOps) byId.set(op.opId, op);
+      for (const op of localOps) {
+        if (!byId.has(op.opId)) byId.set(op.opId, op);
+      }
+      let merged = Array.from(byId.values());
+      if (snapshot) {
+        merged = merged.filter(op => !isOpCoveredBySnapshot(op, snapshot));
+      }
+      localOps = merged;
+      materializedCache = null;
+      loadData();
+      shelfUI.renderShelf();
+      if (currentBookId && document.getElementById('screen-book')?.classList.contains('active')) {
+        detailUI.renderBookDetail();
+      }
+    }
   });
 }
+
+document.getElementById('gh-settings-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (typeof window.saveGitHubSettings === 'function') window.saveGitHubSettings();
+});
+
+// Capture-phase fallback for cover <img> load errors (replaces inline onerror)
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== 'IMG') return;
+  if (img.matches('.book-cover, .book-hero-cover, .meta-candidate-cover, .result-cover')) {
+    img.style.display = 'none';
+    if (img.nextElementSibling) img.nextElementSibling.style.display = 'flex';
+  }
+}, true);
 
 // ═══════════════════════════════════════════════
 // INIT & WINDOW HANDLER BINDINGS
 // ═══════════════════════════════════════════════
-wireOcrEvents();
-renderShelf();
-history.replaceState({ screen: 'screen-shelf' }, '');
-if (isDesktop()) {
-  document.getElementById('detail-placeholder').classList.add('active');
-}
-
-// Handle crossing the desktop/mobile breakpoint
-const desktopMQ = window.matchMedia('(min-width: 1024px)');
-desktopMQ.addEventListener('change', (e) => {
-  const placeholder = document.getElementById('detail-placeholder');
-  if (e.matches) {
-    // Entered desktop: show shelf + placeholder (or keep current detail)
-    document.getElementById('screen-shelf').classList.add('active');
-    const hasDetail = document.querySelector('#panel-detail > .screen.active');
-    if (!hasDetail) placeholder.classList.add('active');
-  } else {
-    // Entered mobile: collapse to single active screen
-    placeholder.classList.remove('active');
-    const activeDetail = document.querySelector('#panel-detail > .screen.active');
-    if (activeDetail) {
-      // A detail screen is open — keep it, hide shelf
-      document.getElementById('screen-shelf').classList.remove('active');
-    }
-    // If no detail is open, shelf is already active
-  }
-});
-
-// Show first paint from whatever localOps + snapshot we already have; the
-// module block below fires off the boot pull independently.
+ocrUI.wireEvents();
+searchUI.wireEvents();
+detailUI.wireEvents();
+shelfUI.wireEvents();
 updateSettingsFields();
 
 // Explicit window bindings for inline HTML on* handlers (verified by tools/lint.mjs)
-window.clearShelfFilter = clearShelfFilter;
-window.showScreen = showScreen;
-window.openAskAIModal = openAskAIModal;
-window.onShelfFilterInput = onShelfFilterInput;
-window.addBookFromShelf = addBookFromShelf;
-window.switchSearchMode = switchSearchMode;
-window.hideManualPanel = hideManualPanel;
-window.addBookManually = addBookManually;
-window.addQuoteBook = addQuoteBook;
-window.deleteCurrentBook = deleteCurrentBook;
-window.switchTab = switchTab;
-window.openAddModal = openAddModal;
-window.saveOCREngine = saveOCREngine;
-window.forgetGeminiKey = forgetGeminiKey;
-window.saveAudioEngine = saveAudioEngine;
-window.closeModal = closeModal;
-window.setType = setType;
-window.startOCR = startOCR;
-window.saveEntry = saveEntry;
-window.saveBookEdit = saveBookEdit;
-window.askAI = askAI;
+window.clearShelfFilter = shelfUI.clearShelfFilter;
+window.showScreen = shelfUI.showScreen;
+window.openAskAIModal = shelfUI.openAskAIModal;
+window.onShelfFilterInput = shelfUI.onShelfFilterInput;
+window.addBookFromShelf = shelfUI.addBookFromShelf;
+window.askAI = shelfUI.askAI;
+window.switchSearchMode = searchUI.switchSearchMode;
+window.hideManualPanel = searchUI.hideManualPanel;
+window.addBookManually = searchUI.addBookManually;
+window.addQuoteBook = searchUI.addQuoteBook;
+window.deleteCurrentBook = detailUI.deleteCurrentBook;
+window.switchTab = detailUI.switchTab;
+window.openAddModal = detailUI.openAddModal;
+window.closeModal = detailUI.closeModal;
+window.setType = detailUI.setType;
+window.saveEntry = detailUI.saveEntry;
+window.saveBookEdit = detailUI.saveBookEdit;
+window.saveOCREngine = ocrUI.saveOCREngine;
+window.forgetGeminiKey = ocrUI.forgetGeminiKey;
+window.saveAudioEngine = ocrUI.saveAudioEngine;
+window.startOCR = ocrUI.startOCR;
 
 // Expose the bits sync-ui.mjs and audio-ui.mjs read/write.
 globalThis.marginaliaState = {
@@ -3332,7 +2130,7 @@ globalThis.marginaliaState = {
   get snapshot() { return snapshot; },
   set snapshot(v) { snapshot = v; },
   invalidateMaterialized() { materializedCache = null; },
-  reloadDb() { db = loadData(); },
+  reloadDb() { loadData(); },
   DEVICE_ID,
   FORBIDDEN_KEYS,
   ENTITY_ID_RE,
@@ -3348,12 +2146,12 @@ globalThis.marginaliaState = {
   saveGHSettings,
   addSyncLog,
   setSyncStatus,
-  renderShelf,
+  renderShelf: shelfUI.renderShelf,
   updateSettingsFields,
   showToast,
-  updateOCRVisibility,
-  loadAudioEngine,
-  loadGeminiKey,
+  updateOCRVisibility: ocrUI.updateOCRVisibility,
+  loadAudioEngine: ocrUI.loadAudioEngine,
+  loadGeminiKey: ocrUI.loadGeminiKey,
 };
 
 // ── Service Worker registration ──────────────────
@@ -3364,13 +2162,6 @@ if ('serviceWorker' in navigator) {
 }
 
 // ── Persistent-storage request ───────────────────
-// Ask the browser to upgrade us from "best-effort" to "persistent" storage.
-// Without this, Chrome (incl. ChromeOS) and iOS Safari can evict our bucket
-// — localStorage, Cache Storage, IndexedDB — under pressure or low engagement,
-// silently wiping the GitHub token and the local op-log cache. Grant criteria
-// (PWA install, bookmark, usage signals) can change after first boot, so we
-// re-ask on every load, gated by `persisted()` so an already-granted bucket
-// short-circuits cheaply.
 (async function requestPersistentStorage() {
   if (!navigator.storage?.persist) return;
   try {
