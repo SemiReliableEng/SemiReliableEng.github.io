@@ -15,7 +15,7 @@
 //                       imported hikes) doesn't get wiped on every UI release.
 //   RIDGE_CACHE       — static Bay Area Ridge Trail geometry (ridge-trail.json);
 //                       preserved across shell bumps.
-const CACHE = 'cairn-v54';
+const CACHE = 'cairn-v55';
 const VENDOR_CACHE = 'cairn-vendor-v1';
 const BASE_TILES_CACHE = 'cairn-tiles-base-v2';
 const TILES_CACHE = 'cairn-tiles-v1';
@@ -39,10 +39,12 @@ const APP_SHELL = [
   './geo.mjs',
   './storage.mjs',
   './ridge-worker.mjs',
+  './ridge-classify.mjs',
   './tile-prefetch.mjs',
   './elev-chart.mjs',
   './map-tools.mjs',
   './ridge-ui.mjs',
+  './hikes-ui.mjs',
   './sync-ui.mjs',
   './utils.mjs',
   './shared/personal-sync.mjs',

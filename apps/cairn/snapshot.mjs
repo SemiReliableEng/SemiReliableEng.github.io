@@ -1076,3 +1076,38 @@ export function materializeInto(target, snapshotOrOpts = null, opsArg = [], blob
   target.sort((a, b) => (b.dateMs === a.dateMs ? 0 : (b.dateMs > a.dateMs ? 1 : -1)));
   return target;
 }
+
+/**
+ * Computes a deterministic sync-state signature over (snapshotRev, snapSha,
+ * lastCompactedTs, sorted opIds) so no-op sync pulls can skip persistence,
+ * re-materialization, map re-renders, and tile-prefetch scheduling.
+ */
+export function computeSyncStateSig(snap, opList, snapshotRev = 0, snapSha = '') {
+  const snapPart = `${snapshotRev}:${snapSha}:${snap ? (snap.lastCompactedTs || 0) : 0}`;
+  const ids = (Array.isArray(opList) ? opList : []).map((o) => o.opId).sort();
+  return `${snapPart}|${ids.length}|${ids.join(',')}`;
+}
+
+/**
+ * Validates incoming merged ops, filters out ops already covered by `snapshot`,
+ * and determines whether the resulting sync state differs from `lastAppliedSyncSig`.
+ */
+export function prepareMergedOps(
+  mergedOps,
+  snapshot,
+  { snapshotRev = 0, snapSha = '', lastAppliedSyncSig = null } = {}
+) {
+  const validMerged = Array.isArray(mergedOps)
+    ? mergedOps.map((o) => validateOp(o)).filter(Boolean)
+    : [];
+  const filteredOps = snapshot
+    ? validMerged.filter((op) => !isOpCoveredBySnapshot(op, snapshot))
+    : validMerged;
+  const sig = computeSyncStateSig(snapshot, filteredOps, snapshotRev, snapSha);
+  return {
+    changed: sig !== lastAppliedSyncSig,
+    filteredOps,
+    sig,
+  };
+}
+

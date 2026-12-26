@@ -791,14 +791,15 @@ import {
   computeHikeId,
   hydrateHike,
   materializeInto as materializeIntoSnapshot,
+  computeSyncStateSig as computeSyncStateSigPure,
+  prepareMergedOps,
 } from './snapshot.mjs';
 import {
   createCairnStorage,
   computeRidgeFingerprint,
-  packMatchForCache,
   unpackMatchFromCache,
 } from './storage.mjs';
-import { packCoordsBuffer } from './ridge-worker.mjs';
+import { createRidgeClassifier } from './ridge-classify.mjs';
 import {
   haversine,
   distM,
@@ -866,6 +867,7 @@ import { createTilePrefetcher } from './tile-prefetch.mjs';
 import { createElevChart } from './elev-chart.mjs';
 import { createMapTools } from './map-tools.mjs';
 import { createRidgeUI } from './ridge-ui.mjs';
+import { createHikesUI } from './hikes-ui.mjs';
 import {
   esc,
   formatGoogleMapsUrl,
@@ -908,7 +910,7 @@ const APP_NAME = 'cairn';
 // Bumped on every UI change that also bumps sw.js CACHE. Rendered on the
 // settings page alongside the active SW's CACHE (when they diverge),
 // which is the tell for "the SW is serving stale HTML on this device".
-const APP_VERSION = 'cairn-v54';
+const APP_VERSION = 'cairn-v55';
 const OPS_KEY = 'cairn_ops';
 const DEVICE_ID_KEY = 'cairn_device_id';
 const SETTINGS_KEY = 'cairn_gh_settings';
@@ -990,11 +992,8 @@ let ridgeTopLine = null;
 let ridgeDetail = null;
 let lastCoverageKey = null;
 let ridgeVisible = false;
-let ridgeFilterOn = false;
 let ridgeCoverageKm = null;
 let lastCoverageSig = null;
-let ridgeEdgeIndex = null;             // spatial index over ridge sub-segments
-let ridgeArcs = null;                  // per-segment cumulative arc length
 const ridgeRunsCache = new Map();      // hike id -> match result (see classifyHikeAgainstRidge)
 const snappedCache = new Map();        // hike id -> { coords, runs } snapped view
 const hikeCoveredSamplesCache = new Map(); // hike id -> { snapped, indices: Uint32Array, coveredRaw, coveredSnapped }
@@ -1041,11 +1040,7 @@ function setUnits(u) {
   renderChip();
   updateSidebar();
   markRidgeSidebarDirty();
-  if (hikePopup && map.hasLayer(hikePopup) && selectedHikeId) {
-    const idx = resolveHikeIdx(selectedHikeId);
-    const h = hikes[idx];
-    if (h) hikePopup.setContent(popupHTML(h, idx));
-  }
+  refreshOpenHikePopup();
   refreshOpenRidgePopup();
   if (ridgeTopLine && typeof ridgeTopLine.getPopup === 'function' && ridgeTopLine.getPopup() && ridgeTotalKm !== null) {
     ridgeTopLine.setPopupContent(ridgePopupHTML());
@@ -1070,12 +1065,12 @@ let lastAppliedSyncSig = null;
 let deviceId = null;
 let opSeq = 0;
 
+function readSnapshotSha() {
+  try { return localStorage.getItem('cairn_snapshot_sha') || ''; } catch { return ''; }
+}
+
 function computeSyncStateSig(snap, opList) {
-  let snapSha = '';
-  try { snapSha = localStorage.getItem('cairn_snapshot_sha') || ''; } catch {}
-  const snapPart = `${snapshotRev}:${snapSha}:${snap ? (snap.lastCompactedTs || 0) : 0}`;
-  const ids = opList.map(o => o.opId).sort();
-  return `${snapPart}|${ids.length}|${ids.join(',')}`;
+  return computeSyncStateSigPure(snap, opList, snapshotRev, readSnapshotSha());
 }
 
 function markSyncStateApplied() {
@@ -1475,8 +1470,8 @@ const {
   markProgrammaticMove,
   fitBoundsProgrammatic,
   clearHikeSelectionAndPopup: () => {
-    if (selectedHikeId) selectHike(null);
-    if (hikePopup && map.hasLayer(hikePopup)) map.closePopup(hikePopup);
+    if (getSelectedHikeId()) selectHike(null);
+    closeHikePopup();
   },
 });
 
@@ -1665,47 +1660,34 @@ map.on('zoomend', () => {
   updateRidgeLayerViewport(false);
 });
 
-// ── ridge matching & snapped view (via geo.mjs) ────────────────────
-function snappedView(h) {
-  if (!h?.coords?.length) return { coords: [], runs: [] };
-  let v = snappedCache.get(h.id);
-  if (!v) {
-    if (!ridgeArcs) ridgeArcs = buildRidgeArcs(ridgeSegments);
-    snappedCache.set(h.id, v = buildSnappedView(h, classifyHikeAgainstRidge(h), ridgeSegments, ridgeArcs));
-  }
-  return v;
-}
-
-// The geometry every consumer should read: snapped when the hike's toggle is
-// on, raw otherwise. Coverage, rendering and stats all go through this so they
-// can never disagree about which version of a track they are looking at.
-function hikePoints(h) {
-  if (!h?.coords?.length) return [];
-  return h.snapped && ensureRidgeData() ? snappedView(h).coords : h.coords;
-}
-
-// Match result for a hike: { projs, matched, runs, stats }. Cached by hike id —
-// the id is content-addressed over the coords and the ridge data is static, so
-// an entry can never go stale, only orphaned, which renderAll() prunes.
-function classifyHikeAgainstRidge(h) {
-  if (!h?.coords?.length) {
-    return { projs: [], matched: [], runs: [], stats: { anchors: 0, anchoredM: 0, grownM: 0, bridgedM: 0, spikes: 0, matchedM: 0, totalM: 0 } };
-  }
-  const cached = ridgeRunsCache.get(h.id);
-  if (cached) {
-    if (h._onRidge === undefined) h._onRidge = cached.runs.some(r => r.onRidge);
-    return cached;
-  }
-  if (!ridgeEdgeIndex) ridgeEdgeIndex = buildRidgeEdgeIndex(ridgeSegments);
-  if (!ridgeArcs) ridgeArcs = buildRidgeArcs(ridgeSegments);
-  const match = matchHikeToRidge(h.coords, ridgeEdgeIndex, ridgeArcs, ridgeSegments);
-  ridgeRunsCache.set(h.id, match);
-  h._onRidge = match.runs.some(r => r.onRidge);
-  if (ridgeFingerprint) {
-    cairnStorage.putRidgeCacheEntry(h.id, ridgeFingerprint, { matchPacked: packMatchForCache(match) }).catch(() => {});
-  }
-  return match;
-}
+// ── ridge matching, snapped view & worker orchestration (./ridge-classify.mjs) ──
+const {
+  snappedView,
+  hikePoints,
+  classifyHikeAgainstRidge,
+  cancelRidgeClassification,
+  scheduleRidgeClassification,
+} = createRidgeClassifier({
+  map,
+  getHikes: () => hikes,
+  getRidgeSegments: () => ridgeSegments,
+  getRidgeFingerprint: () => ridgeFingerprint,
+  isRidgeVisible: () => ridgeVisible,
+  isRidgeFilterOn: () => isRidgeFilterOn(),
+  ensureRidgeData,
+  getSelectedHikeId: () => getSelectedHikeId(),
+  ridgeRunsCache,
+  snappedCache,
+  hikeCoveredSamplesCache,
+  hikeLayerMap,
+  trackLodCache,
+  cairnStorage,
+  syncHikeMapLayers: (h, defer) => syncHikeMapLayers(h, defer),
+  bringBundleOverlayToFront: (b, inc) => bringBundleOverlayToFront(b, inc),
+  invalidateCoverageSig: () => { lastCoverageSig = null; },
+  recomputeCoverage: () => recomputeCoverage(),
+  updateSidebar: () => updateSidebar(),
+});
 
 // ── coverage computation (incremental per-hike sample cache) ───────
 function computeCoverageSignature() {
@@ -1795,126 +1777,79 @@ function recomputeCoverage() {
 
 function updateCoverageUI() { renderChip(); }
 
-// ── stats chip ────────────────────────────────────────────────────
-// One surface for all three stats (total distance, elevation gain,
-// Ridge Trail coverage). Floats over the map bottom-left; collapsed
-// by default. BART segment only renders when the Ridge Trail toggle
-// is on and coverage has been computed.
-function renderChip() {
-  const chip = $('stats-chip');
-  if (!hikes.length) {
-    $('chip-dist').textContent = '';
-    $('chip-elev').textContent = '';
-    $('chip-total-line').textContent = '';
-    $('chip-bart-val').textContent = '';
-    $('chip-bart-line').textContent = '';
-    $('chip-bart-group').style.display = 'none';
-    $('chip-bart-line').style.display = 'none';
-    chip.classList.remove('visible', 'expanded');
-    return;
-  }
-  const dk = hikes.reduce((s,h)=>s+(Number.isFinite(h.distKm) ? h.distKm : 0), 0);
-  const em = hikes.reduce((s,h)=>s+(Number.isFinite(h.elevGain) ? h.elevGain : 0), 0);
-  const distStr = rawDist(dk).toFixed(1) + ' ' + distUnit();
-  const elevStrLong = intFmt.format(Math.round(rawElev(em))) + ' ' + elevUnit();
-  // Collapsed uses a K-suffix (thousands) to stay one-line-wide on mobile;
-  // expanded shows the full-precision integer.
-  const elevStrShort = (rawElev(em) / 1000).toFixed(1) + 'K ' + elevUnit();
-  $('chip-dist').textContent = distStr;
-  $('chip-elev').textContent = elevStrLong;
-  const totalLine = $('chip-total-line');
-  totalLine.textContent = '';
-  const lblTotal = document.createElement('span');
-  lblTotal.className = 'chip-label';
-  lblTotal.textContent = 'TOTAL';
-  totalLine.append(lblTotal, distStr + ' · ' + elevStrShort);
-  const bartGroup = $('chip-bart-group');
-  const bartLine = $('chip-bart-line');
-  const bartOn = ridgeVisible && ridgeCoverageKm !== null && ridgeTotalKm !== null && ridgeTotalKm > 0;
-  if (bartOn) {
-    const pct = Math.min(100, (ridgeCoverageKm / ridgeTotalKm) * 100);
-    const miles = rawDist(ridgeCoverageKm).toFixed(1) + '/' + rawDist(ridgeTotalKm).toFixed(1) + ' ' + distUnit();
-    $('chip-bart-val').textContent = miles;
-    $('chip-bar-fill').style.transform = 'scaleX(' + (pct / 100).toFixed(4) + ')';
-    $('chip-note').textContent = 'within ' + COVERAGE_M + ' m of Ridge Trail';
-    bartGroup.style.display = 'block';
-    bartLine.textContent = '';
-    const lblBart = document.createElement('span');
-    lblBart.className = 'chip-label';
-    lblBart.textContent = 'BART';
-    bartLine.append(lblBart, miles + ' · ' + pct.toFixed(1) + '%');
-    bartLine.style.display = 'block';
-  } else {
-    bartGroup.style.display = 'none';
-    bartLine.style.display = 'none';
-  }
-  chip.classList.add('visible');
-}
-
-// ── distance bands ────────────────────────────────────────────────
-// Fixed-threshold distance classification (miles, regardless of the
-// active unit toggle). Used only to color the mileage in the sidebar
-function distBandClass(distKm) {
-  const mi = toMi(distKm);
-  if (mi < 5)  return 'dist-1';
-  if (mi < 10) return 'dist-2';
-  if (mi < 15) return 'dist-3';
-  return 'dist-4';
-}
-
-let hikePopup = null;
-function resolveHikeIdx(idOrIdx) {
-  return typeof idOrIdx === 'string' ? hikes.findIndex(h => h.id === idOrIdx) : idOrIdx;
-}
-function showHikePopup(idOrIdx, anchorLatLng) {
-  const i = resolveHikeIdx(idOrIdx);
-  const h = hikes[i];
-  if (!h || !h.coords?.length) return;
-  const pts = h.snapped && ensureRidgeData() ? snappedView(h).coords : h.coords;
-  if (!pts?.length) return;
-
-  closeRidgePopup();
-
-  const p0 = pts[0];
-  const anchor = anchorLatLng
-    ? L.latLng(anchorLatLng.lat, anchorLatLng.lng !== undefined ? anchorLatLng.lng : anchorLatLng.lon)
-    : L.latLng(p0.lat, p0.lng !== undefined ? p0.lng : p0.lon);
-
-  const initialOpt = getQuadrantPopupOptions(anchor, pts);
-
-  if (hikePopup && map.hasLayer(hikePopup)) {
-    map.closePopup(hikePopup);
-  }
-  // Open with autoPan disabled first so measuring the rendered container and
-  // applying the exact dynamic offset triggers only a single autoPan.
-  hikePopup = L.popup({
-    offset: initialOpt.offset,
-    className: initialOpt.className,
-    autoPan: false,
-    autoPanPadding: [20, 20]
-  })
-  .setLatLng(anchor)
-  .setContent(popupHTML(h, i))
-  .openOn(map);
-  hikePopup._quadrant = initialOpt.quadrant;
-
-  // Read actual measured popup container size to align corner and tip exactly at the anchor
-  if (hikePopup._container) {
-    if (L.DomEvent?.disableClickPropagation) {
-      L.DomEvent.disableClickPropagation(hikePopup._container);
-    }
-    hikePopup.options.offset = computeDynamicOffset(initialOpt.quadrant, hikePopup._container);
-  }
-  markProgrammaticMove(700);
-  hikePopup.options.autoPan = true;
-  hikePopup.update();
-
-  selectHike(h.id);
-}
-
-function isHikePopupOpen() {
-  return !!(hikePopup && map.hasLayer(hikePopup) && (typeof hikePopup.isOpen !== 'function' || hikePopup.isOpen()));
-}
+// ── hikes UI: stats chip, popups, selection, sidebar & toast (./hikes-ui.mjs) ──
+const {
+  renderChip,
+  expandStatsChip,
+  resolveHikeIdx,
+  showHikePopup,
+  isHikePopupOpen,
+  closeHikePopup,
+  refreshOpenHikePopup,
+  editHike,
+  cancelHikeEdit,
+  saveHikeEdit,
+  toggleSnap,
+  getSelectedHikeId,
+  selectedHikeIndex,
+  selectHike,
+  clearStaleSelection,
+  isRidgeFilterOn,
+  cancelRidgeFilterClassification,
+  toggleRidgeFilter,
+  onSidebarFilterChange,
+  updateSidebar,
+  focusHike,
+  handleActionKey,
+  handleHikeItemKey,
+  syncEmptyState,
+  showToast,
+  showUndoToast,
+} = createHikesUI({
+  map,
+  getL: () => L,
+  getEl: $,
+  getHikes: () => hikes,
+  getHikeLayerMap: () => hikeLayerMap,
+  getRidgeRunsCache: () => ridgeRunsCache,
+  isRidgeVisible: () => ridgeVisible,
+  getRidgeCoverageKm: () => ridgeCoverageKm,
+  getRidgeTotalKm: () => ridgeTotalKm,
+  ensureRidgeData,
+  loadRidgeStatic,
+  loadRidgeCacheForCurrentData,
+  snappedView,
+  hikePoints,
+  classifyHikeAgainstRidge,
+  getTrackLOD,
+  dispDist,
+  dispElev,
+  rawDist,
+  rawElev,
+  distUnit,
+  elevUnit,
+  getSidebarTab: () => sidebarTab,
+  isInViewFilterOn: () => inViewFilterOn,
+  getInViewBounds: () => inViewBounds,
+  hikeIntersectsBounds: (h, b) => hikeIntersectsBounds(h, b),
+  syncViewSwitcherHeader: () => syncViewSwitcherHeader(),
+  closeRidgePopup,
+  applyOp,
+  updateElevLabel: (id, name) => updateElevLabel(id, name),
+  isNarrow: () => isNarrow(),
+  closeHikeList: () => closeHikeList(),
+  markProgrammaticMove: (ms) => markProgrammaticMove(ms),
+  fitBoundsProgrammatic: (b, o) => fitBoundsProgrammatic(b, o),
+  styleConstants: {
+    TRACK_WEIGHT,
+    TRACK_WEIGHT_SELECTED,
+    TRACK_OPACITY,
+    TRACK_OPACITY_OFF_RIDGE,
+    TRACK_OPACITY_SELECTED,
+    START_MARKER_RADIUS,
+    START_MARKER_RADIUS_SELECTED,
+  },
+});
 
 // ── render hikes (incremental Map-based + zoom-tiered LOD) ────────
 function removeHikeBundle(bundle) {
@@ -2020,7 +1955,8 @@ function syncHikeMapLayers(h, deferSelectionZOrder = false) {
   const matchReady = !!(ridgeVisible && ridgeReady && (snapped || cachedMatch));
   const runs = matchReady ? (snapped ? snapped.runs : cachedMatch.runs) : null;
   const tier = currentLodTier;
-  const isSel = (h.id === selectedHikeId);
+  const selId = getSelectedHikeId();
+  const isSel = (h.id === selId);
   const existing = hikeLayerMap.get(h.id);
 
   if (
@@ -2073,8 +2009,8 @@ function syncHikeMapLayers(h, deferSelectionZOrder = false) {
     existing.lodTier = tier;
     existing.runsRef = runs;
     bringBundleOverlayToFront(existing, isSel);
-    if (!isSel && !deferSelectionZOrder && selectedHikeId) {
-      const selBundle = hikeLayerMap.get(selectedHikeId);
+    if (!isSel && !deferSelectionZOrder && selId) {
+      const selBundle = hikeLayerMap.get(selId);
       if (selBundle) bringBundleOverlayToFront(selBundle, true);
     }
     h.lines = existing.visibleLines;
@@ -2146,8 +2082,8 @@ function syncHikeMapLayers(h, deferSelectionZOrder = false) {
   hikeLayerMap.set(h.id, bundle);
   if (isSel) {
     bringBundleOverlayToFront(bundle, true);
-  } else if (!deferSelectionZOrder && selectedHikeId) {
-    const selBundle = hikeLayerMap.get(selectedHikeId);
+  } else if (!deferSelectionZOrder && selId) {
+    const selBundle = hikeLayerMap.get(selId);
     if (selBundle) bringBundleOverlayToFront(selBundle, true);
   }
 
@@ -2159,281 +2095,6 @@ function syncHikeMapLayers(h, deferSelectionZOrder = false) {
 
 // Dedicated Ridge Web Worker with seamless fallback to ~8 ms rAF main-thread
 // slices when Workers are unsupported (e.g. file://) or fail at runtime.
-let ridgeWorker = null;
-let ridgeWorkerReady = false;
-let ridgeWorkerFailed = false;
-let ridgeWorkerInitPromise = null;
-let ridgeWorkerReqSeq = 0;
-const ridgeWorkerPending = new Map(); // reqId -> { type, epoch, resolve, reject }
-
-function canUseRidgeWorker() {
-  return !ridgeWorkerFailed &&
-    typeof Worker !== 'undefined' &&
-    typeof location !== 'undefined' &&
-    location.protocol !== 'file:';
-}
-
-function failRidgeWorker(err) {
-  ridgeWorkerFailed = true;
-  ridgeWorkerReady = false;
-  ridgeWorkerInitPromise = null;
-  if (ridgeWorker) {
-    try { ridgeWorker.terminate(); } catch {}
-    ridgeWorker = null;
-  }
-  for (const pending of ridgeWorkerPending.values()) {
-    pending.reject(err || new Error('Ridge worker failed'));
-  }
-  ridgeWorkerPending.clear();
-}
-
-function ensureRidgeWorker() {
-  if (!canUseRidgeWorker() || !ensureRidgeData()) return Promise.resolve(null);
-  if (ridgeWorkerReady && ridgeWorker) return Promise.resolve(ridgeWorker);
-  if (ridgeWorkerInitPromise) return ridgeWorkerInitPromise;
-
-  ridgeWorkerInitPromise = new Promise((resolve) => {
-    let worker;
-    try {
-      worker = new Worker('./ridge-worker.mjs', { type: 'module' });
-    } catch (err) {
-      failRidgeWorker(err);
-      resolve(null);
-      return;
-    }
-    ridgeWorker = worker;
-    const initReqId = ++ridgeWorkerReqSeq;
-    ridgeWorkerPending.set(initReqId, {
-      type: 'init',
-      epoch: -1,
-      resolve: () => {
-        ridgeWorkerReady = true;
-        resolve(worker);
-      },
-      reject: () => {
-        resolve(null);
-      },
-    });
-
-    worker.onmessage = (ev) => {
-      const msg = ev?.data;
-      if (!msg || typeof msg !== 'object') return;
-      const pending = ridgeWorkerPending.get(msg.reqId);
-      if (!pending) return;
-      ridgeWorkerPending.delete(msg.reqId);
-      if (msg.type === 'error') {
-        const err = new Error(msg.message || 'Ridge worker error');
-        if (pending.type === 'init') failRidgeWorker(err);
-        pending.reject(err);
-        return;
-      }
-      pending.resolve(msg);
-    };
-
-    worker.onerror = (err) => {
-      failRidgeWorker(err instanceof Error ? err : new Error('Ridge worker error'));
-    };
-    worker.onmessageerror = () => {
-      failRidgeWorker(new Error('Ridge worker message error'));
-    };
-
-    try {
-      worker.postMessage({ type: 'init', reqId: initReqId, ridgeSegments });
-    } catch (err) {
-      failRidgeWorker(err);
-      resolve(null);
-    }
-  });
-
-  return ridgeWorkerInitPromise;
-}
-
-function classifyHikeInWorker(worker, h, epoch) {
-  return new Promise((resolve, reject) => {
-    if (epoch !== ridgeClassifyEpoch || !worker || !ridgeWorkerReady) {
-      resolve(null);
-      return;
-    }
-    const reqId = ++ridgeWorkerReqSeq;
-    ridgeWorkerPending.set(reqId, { type: 'classify', epoch, resolve, reject });
-    try {
-      const coordsBuf = packCoordsBuffer(h.coords);
-      worker.postMessage(
-        { type: 'classify', reqId, id: h.id, coordsBuf, snapped: !!h.snapped },
-        [coordsBuf.buffer]
-      );
-    } catch (err) {
-      ridgeWorkerPending.delete(reqId);
-      reject(err);
-    }
-  });
-}
-
-// Progressive non-blocking Ridge classification (Worker with zero-copy buffer
-// transfer, falling back to ~8 ms rAF slices on main thread), prioritizing
-// selected hike and hikes intersecting the current map bounds.
-let ridgeClassifyEpoch = 0;
-let ridgeClassifyRaf = 0;
-function cancelRidgeClassification() {
-  ridgeClassifyEpoch++;
-  if (ridgeClassifyRaf) {
-    cancelAnimationFrame(ridgeClassifyRaf);
-    ridgeClassifyRaf = 0;
-  }
-  for (const [reqId, pending] of ridgeWorkerPending.entries()) {
-    if (pending.type === 'classify') {
-      ridgeWorkerPending.delete(reqId);
-      pending.resolve(null);
-    }
-  }
-}
-
-function hikeBboxIntersectsView(h, b) {
-  const lod = trackLodCache.get(h.coords);
-  if (lod && lod.bounds) {
-    const [[minLat, minLon], [maxLat, maxLon]] = lod.bounds;
-    return !(maxLat < b.getSouth() || minLat > b.getNorth() || maxLon < b.getWest() || minLon > b.getEast());
-  }
-  const p0 = h.coords?.[0];
-  return p0 ? b.contains([p0.lat, p0.lon]) : false;
-}
-
-function scheduleRidgeClassification() {
-  cancelRidgeClassification();
-  if (!ridgeVisible || !ensureRidgeData()) return;
-
-  // Immediately upgrade any already-cached (e.g. IDB ridgeCache or snapped)
-  // hikes whose layer bundle is still raw/uniform, and queue remaining IDs.
-  const viewBounds = map.getBounds();
-  const priority = (h) => {
-    if (h.id === selectedHikeId) return 0;
-    if (hikeBboxIntersectsView(h, viewBounds)) return 1;
-    if (h.snapped) return 2;
-    return 3;
-  };
-  const unclassifiedQueue = [];
-  for (let i = 0; i < hikes.length; i++) {
-    const h = hikes[i];
-    if (!h.coords || !h.coords.length) continue;
-    if (ridgeRunsCache.has(h.id)) {
-      syncHikeMapLayers(h, true);
-    } else {
-      unclassifiedQueue.push({ id: h.id, prio: priority(h) });
-    }
-  }
-  if (selectedHikeId) {
-    const selBundle = hikeLayerMap.get(selectedHikeId);
-    if (selBundle) bringBundleOverlayToFront(selBundle, true);
-  }
-  if (!unclassifiedQueue.length) return;
-
-  unclassifiedQueue.sort((a, b) => a.prio - b.prio);
-  const unclassifiedIds = unclassifiedQueue.map(item => item.id);
-  const epoch = ridgeClassifyEpoch;
-
-  const startMainThreadFallback = (startIdx) => {
-    if (epoch !== ridgeClassifyEpoch || !ridgeVisible || !ensureRidgeData()) return;
-    let idx = startIdx;
-    const step = () => {
-      ridgeClassifyRaf = 0;
-      if (epoch !== ridgeClassifyEpoch || !ridgeVisible || !ensureRidgeData()) return;
-      const deadline = performance.now() + 8;
-      let processed = 0;
-      while (idx < unclassifiedIds.length) {
-        const id = unclassifiedIds[idx++];
-        if (!hikeLayerMap.has(id)) continue; // deleted while queued
-        const h = hikes.find(x => x.id === id);
-        if (!h || !h.coords?.length) continue;
-        if (!ridgeRunsCache.has(id)) {
-          classifyHikeAgainstRidge(h);
-        }
-        syncHikeMapLayers(h);
-        processed++;
-        if (processed >= 1 && performance.now() >= deadline) break;
-      }
-      if (idx < unclassifiedIds.length) {
-        ridgeClassifyRaf = requestAnimationFrame(step);
-      } else {
-        lastCoverageSig = null;
-        recomputeCoverage();
-        if (ridgeFilterOn) updateSidebar();
-      }
-    };
-    ridgeClassifyRaf = requestAnimationFrame(step);
-  };
-
-  if (!canUseRidgeWorker()) {
-    startMainThreadFallback(0);
-    return;
-  }
-
-  (async () => {
-    const worker = await ensureRidgeWorker();
-    if (epoch !== ridgeClassifyEpoch || !ridgeVisible || !ensureRidgeData()) return;
-    if (!worker) {
-      startMainThreadFallback(0);
-      return;
-    }
-    let idx = 0;
-    while (idx < unclassifiedIds.length) {
-      if (epoch !== ridgeClassifyEpoch || !ridgeVisible || !ensureRidgeData()) return;
-      const id = unclassifiedIds[idx];
-      if (!hikeLayerMap.has(id)) { idx++; continue; }
-      const h = hikes.find(x => x.id === id);
-      if (!h || !h.coords?.length) { idx++; continue; }
-      if (ridgeRunsCache.has(id)) {
-        syncHikeMapLayers(h, true);
-        idx++;
-        continue;
-      }
-      let res;
-      try {
-        res = await classifyHikeInWorker(worker, h, epoch);
-      } catch {
-        startMainThreadFallback(idx);
-        return;
-      }
-      idx++;
-      if (epoch !== ridgeClassifyEpoch || !ridgeVisible) return;
-      if (!res || res.type !== 'classified') continue;
-      const liveHike = hikes.find(x => x.id === id);
-      if (!liveHike || !liveHike.coords?.length) continue;
-      const match = unpackMatchFromCache(res.matchPacked);
-      if (!match) continue;
-      ridgeRunsCache.set(id, match);
-      liveHike._onRidge = match.runs.some(r => r.onRidge);
-      const snapped = !!liveHike.snapped;
-      const hasSnappedCov = Boolean(snapped && res.coveredSnapped);
-      const covIndices = hasSnappedCov ? res.coveredSnapped : res.coveredRaw;
-      if (covIndices) {
-        hikeCoveredSamplesCache.set(id, {
-          snapped: hasSnappedCov,
-          indices: covIndices,
-          coveredRaw: res.coveredRaw || null,
-          coveredSnapped: res.coveredSnapped || null,
-        });
-      }
-      if (ridgeFingerprint) {
-        const cacheEntry = {
-          matchPacked: res.matchPacked,
-          coveredRaw: res.coveredRaw || null,
-        };
-        if (res.coveredSnapped) cacheEntry.coveredSnapped = res.coveredSnapped;
-        cairnStorage.putRidgeCacheEntry(id, ridgeFingerprint, cacheEntry).catch(() => {});
-      }
-      syncHikeMapLayers(liveHike, true);
-      if (selectedHikeId) {
-        const selBundle = hikeLayerMap.get(selectedHikeId);
-        if (selBundle) bringBundleOverlayToFront(selBundle, true);
-      }
-    }
-    if (epoch !== ridgeClassifyEpoch || !ridgeVisible) return;
-    lastCoverageSig = null;
-    recomputeCoverage();
-    if (ridgeFilterOn) updateSidebar();
-  })();
-}
-
 function renderAll() {
   // Never remove/re-add ridgeLayer, locateLayer, or coordMarker here.
   // Only diff per-hike map layer bundles keyed by h.id.
@@ -2465,14 +2126,14 @@ function renderAll() {
     }
   }
 
-  if (selectedHikeId && !live.has(selectedHikeId)) {
-    selectedHikeId = null;
-    prevSelectedHikeId = null;
-    if (hikePopup && map.hasLayer(hikePopup)) map.closePopup(hikePopup);
+  if (clearStaleSelection(live)) {
     if ($('elev-panel')?.classList.contains('open')) closeElev();
-  } else if (selectedHikeId) {
-    const selBundle = hikeLayerMap.get(selectedHikeId);
-    if (selBundle) bringBundleOverlayToFront(selBundle, true);
+  } else {
+    const selId = getSelectedHikeId();
+    if (selId) {
+      const selBundle = hikeLayerMap.get(selId);
+      if (selBundle) bringBundleOverlayToFront(selBundle, true);
+    }
   }
   updateSidebar();
   // Defer synchronous main-thread coverage while unclassified hikes are about to
@@ -2497,240 +2158,6 @@ function renderAll() {
     cancelRidgeClassification();
   }
 }
-
-function popupHTML(h,i){
-  const eid = esc(h.id);
-  const notesHtml = h.notes ? `<div class="popup-notes">${esc(h.notes)}</div>` : '';
-  return `<div class="popup-name">${esc(h.name)}</div>
-  <div class="popup-stats">
-    <div class="popup-row"><span class="popup-key">Date</span><span class="popup-val">${esc(h.date || '—')}</span></div>
-    <div class="popup-row"><span class="popup-key">Distance</span><span class="popup-val">${dispDist(h.distKm)}</span></div>
-    <div class="popup-row"><span class="popup-key">Elev gain</span><span class="popup-val">${dispElev(h.elevGain)}</span></div>
-  </div>
-  ${notesHtml}
-  <div class="popup-actions">
-    <button type="button" class="popup-elev-btn" data-action="show-elev" data-id="${eid}">↗ Elevation</button>
-    <button type="button" class="popup-edit-btn" data-action="edit-hike" data-id="${eid}" title="Edit hike" aria-label="Edit hike">✎ Edit</button>
-    <button type="button" class="popup-del-btn" data-action="delete-hike" data-id="${eid}" title="Delete hike" aria-label="Delete hike">🗑</button>
-  </div>
-  <div class="popup-actions tight">
-    <button type="button" class="popup-snap-btn${h.snapped ? ' on' : ''}" data-action="toggle-snap" data-id="${eid}"
-      aria-pressed="${h.snapped ? 'true' : 'false'}">${h.snapped ? '✓ Snapped to trail' : '⇥ Snap to trail'}</button>
-  </div>
-  <div class="popup-snap-note">${snapNote(h)}</div>`;
-}
-
-function editHike(idOrIdx) {
-  const i = resolveHikeIdx(idOrIdx);
-  const h = hikes[i];
-  if (!h || !hikePopup || !map.hasLayer(hikePopup)) return;
-  const eid = esc(h.id);
-  const formHtml = `<form class="popup-edit-form" data-id="${eid}">
-    <label>Name
-      <input type="text" id="popup-edit-name" value="${esc(h.name)}" maxlength="200" aria-label="Hike name"/>
-    </label>
-    <label>Date
-      <input type="text" id="popup-edit-date" value="${esc(h.date || '')}" maxlength="64" placeholder="e.g. Apr 3, 2024" aria-label="Hike date"/>
-    </label>
-    <label>Notes
-      <textarea id="popup-edit-notes" rows="3" maxlength="4000" placeholder="Trail conditions, highlights…" aria-label="Notes">${esc(h.notes || '')}</textarea>
-    </label>
-    <div class="popup-actions">
-      <button type="submit" class="popup-save-btn">Save</button>
-      <button type="button" class="popup-cancel-btn" data-action="cancel-edit" data-id="${eid}">Cancel</button>
-    </div>
-  </form>`;
-  hikePopup.setContent(formHtml);
-  if (hikePopup._container) {
-    const quad = hikePopup._quadrant || getClearestQuadrant(hikePopup.getLatLng(), hikePoints(h));
-    hikePopup._quadrant = quad;
-    hikePopup.options.offset = computeDynamicOffset(quad, hikePopup._container);
-    hikePopup.update();
-  }
-  $('popup-edit-name')?.focus();
-}
-
-function cancelHikeEdit(idOrIdx) {
-  const i = resolveHikeIdx(idOrIdx);
-  const h = hikes[i];
-  if (h && hikePopup && map.hasLayer(hikePopup)) {
-    hikePopup.setContent(popupHTML(h, i));
-    if (hikePopup._container && hikePopup._quadrant) {
-      hikePopup.options.offset = computeDynamicOffset(hikePopup._quadrant, hikePopup._container);
-      hikePopup.update();
-    }
-  }
-}
-
-function saveHikeEdit(idOrIdx) {
-  const i = resolveHikeIdx(idOrIdx);
-  const h = hikes[i];
-  if (!h) return;
-  const rawName = $('popup-edit-name')?.value ?? '';
-  const rawDate = $('popup-edit-date')?.value ?? '';
-  const rawNotes = $('popup-edit-notes')?.value ?? '';
-  const name = rawName.trim().slice(0, 200) || h.name;
-  const date = rawDate.trim().slice(0, 64);
-  const notes = rawNotes.trim().slice(0, 4000);
-  const parsedMs = date ? Date.parse(date) : NaN;
-  const dateMs = Number.isFinite(parsedMs) ? parsedMs : -Infinity;
-  // Meta-only edit: zero map layer rebuilds and zero coverage recomputation.
-  applyOp('update-hike', h.id, { meta: { name, date, dateMs, notes } }, { metaOnly: true });
-  const updatedIdx = resolveHikeIdx(h.id);
-  const updatedHike = hikes[updatedIdx];
-  if (updatedHike && hikePopup && map.hasLayer(hikePopup)) {
-    hikePopup.setContent(popupHTML(updatedHike, updatedIdx));
-    if (hikePopup._container && hikePopup._quadrant) {
-      hikePopup.options.offset = computeDynamicOffset(hikePopup._quadrant, hikePopup._container);
-      hikePopup.update();
-    }
-  }
-  if (updatedHike) updateElevLabel(h.id, updatedHike.name);
-}
-
-// What the snap did, in one line under the button. Bridged metres are called
-// out separately because that is the inferred part — the stretch the match
-// asserts from continuity rather than from the recording — and an over-eager
-// bridge should be visible rather than silent.
-function snapNote(h) {
-  if (!ensureRidgeData()) return '';
-  const s = classifyHikeAgainstRidge(h).stats;
-  if (!s.anchors) return 'no Ridge Trail match';
-  const pct = Math.round(100 * s.matchedM / Math.max(s.totalM, 1));
-  const note = `${pct}% matched to Ridge Trail`;
-  return s.bridgedM >= 1
-    ? `${note} · ${Math.round(s.bridgedM)} m inferred across gaps`
-    : note;
-}
-
-async function toggleSnap(idOrIdx) {
-  const i = resolveHikeIdx(idOrIdx);
-  const h = hikes[i];
-  if (!h || !h.coords?.length) return;
-  if (!ensureRidgeData()) {
-    await loadRidgeStatic();
-  }
-  await loadRidgeCacheForCurrentData();
-  if (!h.snapped && !classifyHikeAgainstRidge(h).stats.anchors) {
-    alert('No part of this hike matches the Ridge Trail closely enough to snap to it.');
-    return;
-  }
-  // Stored in meta, so it rides the existing update-hike path and syncs to
-  // other devices like any other editable field. applyOp re-materializes and
-  // re-renders; refresh the open popup in place.
-  applyOp('update-hike', h.id, { meta: { snapped: !h.snapped } });
-  if (hikePopup && map.hasLayer(hikePopup)) {
-    const updatedIdx = resolveHikeIdx(h.id);
-    const updatedHike = hikes[updatedIdx];
-    if (updatedHike) {
-      hikePopup.setContent(popupHTML(updatedHike, updatedIdx));
-      if (hikePopup._container && hikePopup._quadrant) {
-        hikePopup.options.offset = computeDynamicOffset(hikePopup._quadrant, hikePopup._container);
-        hikePopup.update();
-      }
-    } else {
-      map.closePopup(hikePopup);
-    }
-  }
-}
-
-let selectedHikeId = null;
-let prevSelectedHikeId = null;
-function selectedHikeIndex() {
-  if (!selectedHikeId) return null;
-  const idx = hikes.findIndex(h => h.id === selectedHikeId);
-  return idx >= 0 ? idx : null;
-}
-function applyHikeSelectionStyle(h, isSelected, ridgeActive) {
-  if (!h) return;
-  if (h.lines) {
-    for (const item of h.lines) {
-      const opacity = isSelected
-        ? TRACK_OPACITY_SELECTED
-        : (ridgeActive && !item.onRidge ? TRACK_OPACITY_OFF_RIDGE : TRACK_OPACITY);
-      const weight = isSelected ? TRACK_WEIGHT_SELECTED : TRACK_WEIGHT;
-      item.layer.setStyle({ opacity, weight });
-      if (isSelected) item.layer.bringToFront();
-    }
-  }
-  const markerRadius = isSelected ? START_MARKER_RADIUS_SELECTED : START_MARKER_RADIUS;
-  if (h.startMarker) {
-    h.startMarker.setStyle({ radius: markerRadius, weight: 2.5 });
-    if (isSelected) h.startMarker.bringToFront();
-  }
-  if (h.endMarker && h.endMarker !== h.startMarker) {
-    h.endMarker.setStyle({ radius: isSelected ? 5.5 : 3.5, weight: isSelected ? 2 : 1.5 });
-    if (isSelected) h.endMarker.bringToFront();
-  }
-  if (isSelected) {
-    if (h.layer) h.layer.bringToFront();
-    const bundle = typeof hikeLayerMap !== 'undefined' ? hikeLayerMap.get(h.id) : null;
-    bundle?.hitStart?.bringToFront();
-    bundle?.hitEnd?.bringToFront();
-  }
-}
-function selectHike(i) {
-  let nextId = null;
-  if (typeof i === 'string') {
-    nextId = hikes.some(h => h.id === i) ? i : null;
-  } else if (typeof i === 'number' && i >= 0 && i < hikes.length) {
-    nextId = hikes[i]?.id || null;
-  }
-  if (nextId === selectedHikeId && prevSelectedHikeId === selectedHikeId) {
-    return;
-  }
-  const prevId = prevSelectedHikeId;
-  selectedHikeId = nextId;
-  prevSelectedHikeId = nextId;
-
-  document.querySelector('.hike-item.active')?.classList.remove('active');
-  if (nextId !== null) {
-    const selIdx = selectedHikeIndex();
-    const activeEl = document.querySelector(`.hike-item[data-i="${selIdx}"]`);
-    if (activeEl) {
-      activeEl.classList.add('active');
-      const sidebarEl = typeof $ === 'function' ? $('sidebar') : null;
-      const shouldScroll = typeof isNarrow !== 'function' || !isNarrow() || !sidebarEl || sidebarEl.classList.contains('open');
-      if (shouldScroll) {
-        activeEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
-      }
-    }
-  }
-  const ridgeActive = ridgeVisible && ensureRidgeData();
-  if (prevId && prevId !== nextId) {
-    const prevHike = hikes.find(h => h.id === prevId);
-    if (prevHike) applyHikeSelectionStyle(prevHike, false, ridgeActive);
-  }
-  if (nextId) {
-    const nextHike = hikes.find(h => h.id === nextId);
-    if (nextHike) applyHikeSelectionStyle(nextHike, true, ridgeActive);
-  }
-}
-function handleActionKey(e, fn) {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    fn();
-  }
-}
-function handleHikeItemKey(e, id) {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    focusHike(id);
-  }
-}
-function expandStatsChip() {
-  $('stats-chip')?.classList.add('expanded');
-}
-let sidebarFilterRaf = 0;
-function onSidebarFilterChange() {
-  if (sidebarFilterRaf) return;
-  sidebarFilterRaf = requestAnimationFrame(() => {
-    sidebarFilterRaf = 0;
-    updateSidebar();
-  });
-}
-
-let ridgeFilterClassifyEpoch = 0;
 
 function getMapViewBounds() {
   const b = map.getBounds();
@@ -2915,149 +2342,6 @@ async function setSidebarTab(tab) {
   }
 }
 
-async function toggleRidgeFilter() {
-  ridgeFilterOn = !ridgeFilterOn;
-  ridgeFilterClassifyEpoch++;
-  const epoch = ridgeFilterClassifyEpoch;
-  const btn = $('filter-ridge');
-  if (btn) {
-    btn.setAttribute('aria-pressed', ridgeFilterOn ? 'true' : 'false');
-    btn.classList.toggle('active', ridgeFilterOn);
-  }
-  if (!ridgeFilterOn) {
-    if (btn) btn.textContent = 'On Ridge';
-    updateSidebar();
-    return;
-  }
-  if (!ensureRidgeData()) {
-    if (btn) btn.textContent = 'On Ridge…';
-    await loadRidgeStatic();
-    if (epoch !== ridgeFilterClassifyEpoch || !ridgeFilterOn) {
-      if (btn) btn.textContent = 'On Ridge';
-      return;
-    }
-  }
-  await loadRidgeCacheForCurrentData();
-  if (epoch !== ridgeFilterClassifyEpoch || !ridgeFilterOn) {
-    if (btn) btn.textContent = 'On Ridge';
-    return;
-  }
-  const pendingIds = hikes
-    .filter(h => h.coords?.length && !h.snapped && h._onRidge === undefined && !ridgeRunsCache.has(h.id))
-    .map(h => h.id);
-  if (pendingIds.length && ensureRidgeData()) {
-    if (btn) btn.textContent = 'On Ridge…';
-    let idx = 0;
-    const step = () => {
-      if (epoch !== ridgeFilterClassifyEpoch || !ridgeFilterOn) {
-        if (btn) btn.textContent = 'On Ridge';
-        return;
-      }
-      const deadline = performance.now() + 8;
-      let done = 0;
-      while (idx < pendingIds.length) {
-        const id = pendingIds[idx++];
-        if (!hikeLayerMap.has(id)) continue;
-        const h = hikes.find(x => x.id === id);
-        if (!h || !h.coords?.length) continue;
-        classifyHikeAgainstRidge(h);
-        done++;
-        if (done >= 1 && performance.now() >= deadline) break;
-      }
-      if (idx < pendingIds.length) {
-        requestAnimationFrame(step);
-      } else {
-        if (btn) btn.textContent = 'On Ridge';
-        updateSidebar();
-      }
-    };
-    requestAnimationFrame(step);
-    return;
-  }
-  if (btn) btn.textContent = 'On Ridge';
-  updateSidebar();
-}
-
-function updateSidebar(){
-  const list=$('hike-list');
-  if(!hikes.length){
-    list.innerHTML='<div class="empty-sidebar">No hikes loaded yet</div>';
-    $('hike-count').textContent='0';
-    syncViewSwitcherHeader();
-    return;
-  }
-  const q = ($('hike-search')?.value || '').trim().toLowerCase();
-  const sortMode = $('hike-sort')?.value || 'date';
-  const ridgeReady = ensureRidgeData();
-  const idxById = new Map();
-  const displayed = [];
-  for (let i = 0; i < hikes.length; i++) {
-    const h = hikes[i];
-    idxById.set(h.id, i);
-    if (inViewFilterOn && inViewBounds && !hikeIntersectsBounds(h, inViewBounds)) continue;
-    if (q) {
-      const searchText = typeof h._searchText === 'string'
-        ? h._searchText
-        : (String(h.name || '') + '\0' + String(h.notes || '')).toLowerCase();
-      if (!searchText.includes(q)) continue;
-    }
-    if (ridgeFilterOn) {
-      if (ridgeReady) {
-        const onRidge = h._onRidge !== undefined
-          ? h._onRidge
-          : (ridgeRunsCache.has(h.id) ? ridgeRunsCache.get(h.id).runs.some(r => r.onRidge) : false);
-        if (!h.snapped && !onRidge) continue;
-      } else if (!h.snapped) {
-        continue;
-      }
-    }
-    displayed.push(h);
-  }
-  if (sortMode === 'distance') {
-    displayed.sort((a, b) => (b.distKm || 0) - (a.distKm || 0));
-  } else if (sortMode === 'elevation') {
-    displayed.sort((a, b) => (b.elevGain || 0) - (a.elevGain || 0));
-  } else {
-    displayed.sort(compareHikesByDateDesc);
-  }
-  $('hike-count').textContent = displayed.length === hikes.length
-    ? String(hikes.length)
-    : `${displayed.length}/${hikes.length}`;
-  syncViewSwitcherHeader();
-  $('add-more-btn').style.display = sidebarTab === 'hikes' ? 'block' : 'none';
-  if (!displayed.length) {
-    list.innerHTML = inViewFilterOn
-      ? '<div class="empty-sidebar">No hikes in this map area<br/><button type="button" class="empty-reset-btn" data-action="reset-in-view">Show all areas</button></div>'
-      : '<div class="empty-sidebar">No hikes match the current filter</div>';
-    return;
-  }
-  list.innerHTML=displayed.map(h=>{
-    const idx = idxById.get(h.id);
-    const eid = esc(h.id);
-    return `
-    <div class="hike-item${h.id === selectedHikeId ? ' active' : ''}" data-i="${idx}" data-id="${eid}" role="button" tabindex="0">
-      <div class="hike-name" title="${esc(h.name)}">${esc(h.name)}</div>
-      <div class="hike-meta"><span class="hike-dist ${distBandClass(h.distKm)}">${dispDist(h.distKm)}</span><span class="hike-elev">${dispElev(h.elevGain)}</span></div>
-      <div class="hike-date">${esc(h.date || 'No date')}</div>
-    </div>`;
-  }).join('');
-}
-function updateStats(){ renderChip(); }
-function focusHike(idOrIdx){
-  const i = resolveHikeIdx(idOrIdx);
-  const h=hikes[i];
-  if(h){
-    const pts = hikePoints(h);
-    if (pts && pts.length) {
-      const lod = getTrackLOD(pts);
-      const bounds = lod?.bounds || (h.layer ? h.layer.getBounds() : null);
-      if (bounds) fitBoundsProgrammatic(bounds, { padding: [40, 40] });
-      showHikePopup(h.id, L.latLng(pts[0].lat, pts[0].lon));
-    }
-  }
-  if (isNarrow()) closeHikeList();
-}
-
 // ── narrow-width hike list overlay ────────────────────────────────
 const narrowMql = window.matchMedia('(max-width: 899px)');
 function isNarrow() { return narrowMql.matches; }
@@ -3156,7 +2440,7 @@ function clearAll(){
   if(!hikes.length) return;
   if(!confirm(`Remove all ${hikes.length} hikes?`)) return;
   cancelRidgeClassification();
-  ridgeFilterClassifyEpoch++;
+  cancelRidgeFilterClassification();
   ridgeCacheLoadedFp = null;
   const entries = hikes.map(h => ({ op: 'delete-hike', entityId: h.id, data: null }));
   blobMap.clear();
@@ -3184,23 +2468,6 @@ function clearAll(){
   // renderAll() inside batchApplyOps already updated map layers and stats chip.
 }
 
-// updateSidebar() (via renderAll) returns early when hikes is empty and doesn't
-// touch the drop zone / add-more button / count — those belong to the
-// map+list chrome, not the list body. Reconcile them here after any op that can
-// empty (or refill) the list, so deleting hikes one-by-one down to zero lands
-// in the same state as Clear All, and undoing back up restores the chrome.
-function syncEmptyState(){
-  const empty = !hikes.length;
-  const showDrop = empty && sidebarTab !== 'ridge';
-  if (showDrop) closeRidgePopup();
-  $('drop-zone').classList.toggle('hidden', !showDrop);
-  $('add-more-btn').style.display = (empty || sidebarTab !== 'hikes') ? 'none' : 'block';
-  if (empty) {
-    $('hike-count').textContent = '0';
-    syncViewSwitcherHeader();
-  }
-}
-
 // Delete a single hike from the map popup, with a 30 s Undo. The delete is a
 // plain delete-hike op (same path clearAll uses); Undo re-appends an add-hike
 // reconstructed from the in-memory view model. We reuse the captured entityId
@@ -3226,7 +2493,7 @@ function deleteHike(idOrIdx){
   };
   map.closePopup();
   closeElev();
-  if (selectedHikeId === id) selectHike(null);
+  if (getSelectedHikeId() === id) selectHike(null);
   applyOp('delete-hike', id, null);
   cairnStorage.pruneRidgeCache(new Set(hikes.map(x => x.id))).catch(() => {});
   syncEmptyState();
@@ -3234,30 +2501,6 @@ function deleteHike(idOrIdx){
     applyOp('add-hike', id, payload);
     syncEmptyState();
   });
-}
-
-// Bottom snackbar with optional Undo action. Reassigns the button handler each
-// call (no listener stacking) and restarts the auto-dismiss timer.
-let toastTimer = null;
-function showToast(message, { undoLabel = 'Undo', onUndo = null, durationMs = 5000 } = {}) {
-  const toast = $('toast');
-  const undoBtn = $('toast-undo');
-  const dismiss = () => { toast.classList.remove('show'); clearTimeout(toastTimer); toastTimer = null; };
-  $('toast-label').textContent = message;
-  if (typeof onUndo === 'function') {
-    undoBtn.textContent = undoLabel;
-    undoBtn.style.display = '';
-    undoBtn.onclick = () => { dismiss(); onUndo(); };
-  } else {
-    undoBtn.style.display = 'none';
-    undoBtn.onclick = null;
-  }
-  toast.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(dismiss, durationMs);
-}
-function showUndoToast(message, onUndo){
-  showToast(message, { undoLabel: 'Undo', onUndo, durationMs: 30000 });
 }
 
 // ── file loading (batched with rAF yields & Set dedup) ────────────
@@ -3509,14 +2752,12 @@ let ready = Promise.resolve();
 // No-op guard skips saveOps/materializeInto/renderAll/tilePrefetchSchedule when
 // (snapshotSha/rev, filtered op IDs) match the last applied state.
 function onOpsMerged(mergedOps) {
-  const validMerged = Array.isArray(mergedOps)
-    ? mergedOps.map(o => validateOp(o)).filter(Boolean)
-    : [];
-  const filteredOps = snapshot
-    ? validMerged.filter(op => !isOpCoveredBySnapshot(op, snapshot))
-    : validMerged;
-  const sig = computeSyncStateSig(snapshot, filteredOps);
-  if (sig === lastAppliedSyncSig) {
+  const { changed, filteredOps, sig } = prepareMergedOps(mergedOps, snapshot, {
+    snapshotRev,
+    snapSha: readSnapshotSha(),
+    lastAppliedSyncSig,
+  });
+  if (!changed) {
     return;
   }
   const hadHikes = hikes.length > 0;
@@ -3628,7 +2869,7 @@ window.showCoordPopup = showCoordPopup;
 window.parseGPX = parseGPX;
 window.trimTrailingVehicle = trimTrailingVehicle;
 window.selectHike = selectHike;
-window.selectedHikeId = () => selectedHikeId;
+window.selectedHikeId = () => getSelectedHikeId();
 window.selectedHikeIndex = () => selectedHikeIndex();
 window.getClearestQuadrant = getClearestQuadrant;
 window.getQuadrantPopupOptions = getQuadrantPopupOptions;
