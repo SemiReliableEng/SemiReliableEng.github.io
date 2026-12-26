@@ -898,7 +898,7 @@ const APP_NAME = 'cairn';
 // Bumped on every UI change that also bumps sw.js CACHE. Rendered on the
 // settings page alongside the active SW's CACHE (when they diverge),
 // which is the tell for "the SW is serving stale HTML on this device".
-const APP_VERSION = 'cairn-v50';
+const APP_VERSION = 'cairn-v51';
 const OPS_KEY = 'cairn_ops';
 const DEVICE_ID_KEY = 'cairn_device_id';
 const SETTINGS_KEY = 'cairn_gh_settings';
@@ -3418,16 +3418,6 @@ async function toggleRidgeFilter() {
   if (btn) btn.textContent = 'On Ridge';
   updateSidebar();
 }
-
-// Delegated event listeners on #hike-list avoid per-row inline handlers
-$('hike-list').addEventListener('click', (e) => {
-  const item = e.target.closest('.hike-item');
-  if (item && item.dataset.id) focusHike(item.dataset.id);
-});
-$('hike-list').addEventListener('keydown', (e) => {
-  const item = e.target.closest('.hike-item');
-  if (item && item.dataset.id) handleHikeItemKey(e, item.dataset.id);
-});
 
 function updateSidebar(){
   const list=$('hike-list');
