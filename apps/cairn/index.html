@@ -863,6 +863,12 @@ import {
   computeTileTargetSet as computeTileTargetSetGeo,
 } from './geo.mjs';
 import { createTilePrefetcher } from './tile-prefetch.mjs';
+import {
+  esc,
+  formatGoogleMapsUrl,
+  compareHikesByDateDesc,
+  safeHttpUrl,
+} from './utils.mjs';
 
 // ── real viewport height ──────────────────────────────────────────
 // Android Chrome (esp. installed PWAs) can resolve `100dvh` taller than the
@@ -899,7 +905,7 @@ const APP_NAME = 'cairn';
 // Bumped on every UI change that also bumps sw.js CACHE. Rendered on the
 // settings page alongside the active SW's CACHE (when they diverge),
 // which is the tell for "the SW is serving stale HTML on this device".
-const APP_VERSION = 'cairn-v52';
+const APP_VERSION = 'cairn-v53';
 const OPS_KEY = 'cairn_ops';
 const DEVICE_ID_KEY = 'cairn_device_id';
 const SETTINGS_KEY = 'cairn_gh_settings';
@@ -1055,15 +1061,7 @@ function setUnits(u) {
   updateElevUnits();
 }
 
-function esc(str) {
-  if (str == null) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+// esc(), compareHikesByDateDesc(), safeHttpUrl(), formatGoogleMapsUrl() live in ./utils.mjs.
 
 // ── op log + snapshot ─────────────────────────────────────────────
 // Data layer is WAL + snapshot: append-only op log of
@@ -1184,11 +1182,6 @@ function makeOpId() {
   return `${deviceId}_${Date.now()}_${opSeq++}`;
 }
 
-function compareHikesByDateDesc(a, b) {
-  const da = typeof a.dateMs === 'number' && !Number.isNaN(a.dateMs) ? a.dateMs : -Infinity;
-  const db = typeof b.dateMs === 'number' && !Number.isNaN(b.dateMs) ? b.dateMs : -Infinity;
-  return db === da ? 0 : (db > da ? 1 : -1);
-}
 
 // Apply one op locally: append → persist → re-materialize → re-render → push.
 // Meta-only edits (name/date/notes) skip full re-materialization, map layer
@@ -1462,26 +1455,6 @@ function indexRidgeDetail(detail) {
   ridgeSectionMap = new Map(sections.map(s => [s.id, s]));
 }
 
-function safeHttpUrl(url, allowedHosts = null) {
-  if (typeof url !== 'string') return '';
-  const trimmed = url.trim();
-  if (!trimmed) return '';
-  try {
-    const u = new URL(trimmed);
-    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) return '';
-    if (Array.isArray(allowedHosts) && allowedHosts.length) {
-      const host = u.hostname.toLowerCase();
-      const ok = allowedHosts.some(h => {
-        const ah = String(h).toLowerCase();
-        return host === ah || host.endsWith('.' + ah);
-      });
-      if (!ok) return '';
-    }
-    return u.href;
-  } catch {
-    return '';
-  }
-}
 
 function closeRidgePopup({ clearSelection = true } = {}) {
   if (ridgePopup) {
@@ -3780,10 +3753,6 @@ let coordMarker = null;
 let coordPopup = null;
 let suppressClickUntil = 0;
 
-function formatGoogleMapsUrl(lat, lon) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return '';
-  return `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lon.toFixed(6)}`;
-}
 
 function showCoordPopup(latlng) {
   if (!latlng || !Number.isFinite(latlng.lat) || !Number.isFinite(latlng.lng)) return;

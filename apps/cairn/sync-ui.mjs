@@ -9,7 +9,7 @@ import {
   decodeBase64Utf8,
 } from './shared/personal-sync.mjs';
 
-export function initSyncUI(state = window.cairnState) {
+export function initSyncUI(state = window.cairnState, { autoBoot = true } = {}) {
   const $ = id => document.getElementById(id);
 
   const APP_NAME = 'cairn';
@@ -823,70 +823,86 @@ export function initSyncUI(state = window.cairnState) {
   };
 
   // ── Boot ─────────────────────────────────────────────────────────
-  if (getSettings()) {
-    (async () => {
-      await state.ready;
-      if (state.snapshot) {
-        await ensureMissingBlobs(state.snapshot);
+  if (autoBoot) {
+    if (getSettings()) {
+      (async () => {
+        await state.ready;
+        if (state.snapshot) {
+          await ensureMissingBlobs(state.snapshot);
+        }
+        await sync.pull();
+        await seedSnapshotIfNeeded();
+        if (state.getDeviceOps().length) await sync.pushNow();
+        await maybeCompact();
+      })().catch(() => {});
+    }
+
+    // Pull again on tab focus so returning to the app picks up pushes from
+    // other devices without a manual Sync Now. 10s floor against alt-tab spam.
+    let lastAutoPull = Date.now();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!getSettings()) return;
+      if (Date.now() - lastAutoPull < 10_000) return;
+      lastAutoPull = Date.now();
+      state.ready
+        .then(() => sync.pull())
+        .then(() => maybeCompact())
+        .catch(() => {});
+    });
+
+    // ── Version line (settings footer) ──────────────────────────────
+    // Composed from three async-resolved bits: APP_VERSION (sync), the active
+    // SW's CACHE (postMessage), and the bucket's persisted-storage state
+    // (`navigator.storage.persisted()`). Each part renders as soon as it
+    // resolves; we re-render the full line after each so partial answers stay
+    // truthful. A SW-CACHE mismatch is the stale-SW tell; "best-effort" warns
+    // the user that the browser may evict the bucket under pressure (which is
+    // how data has been disappearing across browser restarts on ChromeOS).
+    (function renderVersionLine() {
+      const el = $('app-version-line');
+      if (!el) return;
+      let swCache = null;
+      let persisted = null;
+      function render() {
+        const parts = [`Version ${state.APP_VERSION}`];
+        if (swCache && swCache !== state.APP_VERSION) parts.push(`SW: ${swCache}`);
+        if (persisted === true) parts.push('persistent');
+        else if (persisted === false) parts.push('best-effort');
+        el.textContent = parts.join(' · ');
       }
-      await sync.pull();
-      await seedSnapshotIfNeeded();
-      if (state.getDeviceOps().length) await sync.pushNow();
-      await maybeCompact();
-    })().catch(() => {});
+      render();
+      if (navigator.storage?.persisted) {
+        navigator.storage.persisted().then((p) => { persisted = !!p; render(); }).catch(() => {});
+      }
+      if (!navigator.serviceWorker) return;
+      navigator.serviceWorker.ready.then((reg) => {
+        const target = reg.active || navigator.serviceWorker.controller;
+        if (!target) return;
+        const chan = new MessageChannel();
+        chan.port1.onmessage = (ev) => {
+          const c = ev.data && ev.data.cache;
+          if (!c) return;
+          swCache = c;
+          render();
+        };
+        try { target.postMessage({ type: 'get-cache-version' }, [chan.port2]); } catch {}
+      }).catch(() => {});
+    })();
   }
 
-  // Pull again on tab focus so returning to the app picks up pushes from
-  // other devices without a manual Sync Now. 10s floor against alt-tab spam.
-  let lastAutoPull = Date.now();
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
-    if (!getSettings()) return;
-    if (Date.now() - lastAutoPull < 10_000) return;
-    lastAutoPull = Date.now();
-    state.ready
-      .then(() => sync.pull())
-      .then(() => maybeCompact())
-      .catch(() => {});
-  });
-
-  // ── Version line (settings footer) ──────────────────────────────
-  // Composed from three async-resolved bits: APP_VERSION (sync), the active
-  // SW's CACHE (postMessage), and the bucket's persisted-storage state
-  // (`navigator.storage.persisted()`). Each part renders as soon as it
-  // resolves; we re-render the full line after each so partial answers stay
-  // truthful. A SW-CACHE mismatch is the stale-SW tell; "best-effort" warns
-  // the user that the browser may evict the bucket under pressure (which is
-  // how data has been disappearing across browser restarts on ChromeOS).
-  (function renderVersionLine() {
-    const el = $('app-version-line');
-    if (!el) return;
-    let swCache = null;
-    let persisted = null;
-    function render() {
-      const parts = [`Version ${state.APP_VERSION}`];
-      if (swCache && swCache !== state.APP_VERSION) parts.push(`SW: ${swCache}`);
-      if (persisted === true) parts.push('persistent');
-      else if (persisted === false) parts.push('best-effort');
-      el.textContent = parts.join(' · ');
-    }
-    render();
-    if (navigator.storage?.persisted) {
-      navigator.storage.persisted().then((p) => { persisted = !!p; render(); }).catch(() => {});
-    }
-    if (!navigator.serviceWorker) return;
-    navigator.serviceWorker.ready.then((reg) => {
-      const target = reg.active || navigator.serviceWorker.controller;
-      if (!target) return;
-      const chan = new MessageChannel();
-      chan.port1.onmessage = (ev) => {
-        const c = ev.data && ev.data.cache;
-        if (!c) return;
-        swCache = c;
-        render();
-      };
-      try { target.postMessage({ type: 'get-cache-version' }, [chan.port2]); } catch {}
-    }).catch(() => {});
-  })();
+  sync._internals = {
+    fetchSnapshot,
+    putSnapshot,
+    ensureMissingBlobs,
+    runCompaction,
+    seedSnapshotIfNeeded,
+    maybeCompact,
+    forceUpdate: window.forceUpdate,
+    getSettings,
+    setSettings,
+    clearSettings,
+    getSyncLog: () => syncLog.slice(),
+  };
   return sync;
 }
