@@ -1,5 +1,5 @@
 // Marginalia Service Worker
-const CACHE = 'marginalia-v59';
+const CACHE = 'marginalia-v60';
 const VENDOR_CACHE = 'marginalia-vendor-v1';
 
 // First-party app shell. Fetched with cache:'reload' on install (see below).
@@ -7,8 +7,6 @@ const APP_SHELL = [
   '/apps/marginalia/',
   '/apps/marginalia/index.html',
   '/apps/marginalia/manifest.json',
-  '/apps/marginalia/icon-192.png',
-  '/apps/marginalia/icon-512.png',
   '/apps/marginalia/shared/personal-sync.mjs',
   '/apps/marginalia/utils.mjs',
   '/apps/marginalia/snapshot.mjs',
@@ -23,14 +21,21 @@ const APP_SHELL = [
   '/apps/marginalia/transcribe-worker.mjs',
 ];
 
+// Immutable PWA icons (~467 KB total) live in VENDOR_CACHE rather than
+// APP_SHELL so routine shell bumps don't re-fetch them with cache:'reload'.
+const STATIC_ICONS = [
+  '/apps/marginalia/icon-192.png',
+  '/apps/marginalia/icon-512.png',
+];
+
 // Pinned third-party assets. Versions pinned in URLs (and mirrored in
-// index.html), so the URL → bytes mapping is immutable; the browser's HTTP
-// cache can be reused across SW upgrades. Tesseract URLs MUST stay in sync
-// with the constants in index.html — Tesseract.recognize is configured to
-// fetch from these exact paths so SW cache hits cover the worker + WASM core
-// + language data the very first time OCR runs on a device (which is the
-// offline-in-flight case that motivated pre-caching). ~15MB total install
-// download; trades device storage for guaranteed offline OCR.
+// ocr-ui.mjs / audio-ui.mjs), so the URL → bytes mapping is immutable; the
+// browser's HTTP cache can be reused across SW upgrades. Tesseract URLs MUST
+// stay in sync with the constants in ocr-ui.mjs — Tesseract.recognize is
+// configured to fetch from these exact paths so SW cache hits cover the worker
+// + WASM core + language data the very first time OCR runs on a device (which
+// is the offline-in-flight case that motivated pre-caching). ~15MB total
+// install download; trades device storage for guaranteed offline OCR.
 const VENDORED = [
   'https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;1,400&family=DM+Sans:wght@300;400;500&display=swap',
   'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
@@ -40,7 +45,7 @@ const VENDORED = [
   'https://tessdata.projectnaptha.com/4.0.0/eng.traineddata.gz',
   // Audio transcription library — jsDelivr's /+esm bundle (NOT the raw dist
   // file, which has unresolvable bare `onnxruntime-web/webgpu` imports). Pinned
-  // to match TRANSFORMERS_URL in index.html. Unlike Tesseract, we deliberately
+  // to match TRANSFORMERS_URL in audio-ui.mjs. Unlike Tesseract, we deliberately
   // do NOT pre-cache the Whisper model (~40MB), the ORT sub-modules, or the
   // onnxruntime-web WASM here: that weight is dev-versioned and would bloat
   // every install for a feature that may go unused. Instead the runtime fetch
@@ -59,19 +64,21 @@ const VENDORED = [
 // line shows the new SW. The hard-reload-shows-vN-but-normal-reload-shows-
 // v(N-1) symptom is exactly this race.
 //
-// VENDORED uses a dedicated VENDOR_CACHE bucket so ~15MB of immutable WASM
-// and model binaries are preserved across shell releases.
+// VENDORED + STATIC_ICONS use the dedicated VENDOR_CACHE bucket so ~15MB of
+// immutable WASM, model binaries, and PWA icons are preserved across shell releases.
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const shellCache = await caches.open(CACHE);
     await shellCache.addAll(APP_SHELL.map(u => new Request(u, { cache: 'reload' })));
     const vendorCache = await caches.open(VENDOR_CACHE);
     const existing = new Set((await vendorCache.keys()).map(r => r.url));
-    await Promise.allSettled(
-      VENDORED
-        .filter(u => !existing.has(u))
-        .map(u => vendorCache.add(u).catch(() => {}))
-    );
+    const vendorTasks = VENDORED
+      .filter(u => !existing.has(u))
+      .map(u => vendorCache.add(u).catch(() => {}));
+    const iconTasks = STATIC_ICONS
+      .filter(u => !existing.has(new URL(u, self.location).href))
+      .map(u => vendorCache.add(u).catch(() => {}));
+    await Promise.allSettled([...vendorTasks, ...iconTasks]);
     await self.skipWaiting();
   })());
 });
@@ -90,7 +97,7 @@ self.addEventListener('message', e => {
 // path settles. Clicking the body or the OK action focuses an existing app
 // window (or opens one). The click also pumps Chrome's site-engagement
 // counter, which is the heuristic that gates auto-grant of
-// `navigator.storage.persist()` — see index.html's notifySync().
+// `navigator.storage.persist()` — see sync-ui.mjs's notifySync().
 self.addEventListener('notificationclick', e => {
   e.notification.close();
   e.waitUntil((async () => {
@@ -141,13 +148,14 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // Cache-first for fonts and static assets, scoped strictly to this app's
-  // dedicated cache buckets (VENDOR_CACHE vs CACHE) so lookups never read
-  // across sibling apps' caches on the shared origin. On offline fetch failure:
-  // only fall back to index.html for top-level navigations (deep-link to the
-  // installed PWA still opens the app shell). For sub-resources — scripts,
-  // WASM, data, images — return a real 503 instead.
-  const targetCache = isVendorHost(url.hostname) ? VENDOR_CACHE : CACHE;
+  // Cache-first for fonts, vendor libs, icons, and static assets, scoped
+  // strictly to this app's dedicated cache buckets (VENDOR_CACHE vs CACHE) so
+  // lookups never read across sibling apps' caches on the shared origin. On
+  // offline fetch failure: only fall back to index.html for top-level
+  // navigations (deep-link to the installed PWA still opens the app shell).
+  // For sub-resources — scripts, WASM, data, images — return a real 503 instead.
+  const isStaticIcon = url.origin === self.location.origin && STATIC_ICONS.includes(url.pathname);
+  const targetCache = (isVendorHost(url.hostname) || isStaticIcon) ? VENDOR_CACHE : CACHE;
   e.respondWith(
     caches.open(targetCache).then(cache =>
       cache.match(e.request).then(cached => {

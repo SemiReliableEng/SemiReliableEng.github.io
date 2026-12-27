@@ -15,11 +15,11 @@
 //                       imported hikes) doesn't get wiped on every UI release.
 //   RIDGE_CACHE       — static Bay Area Ridge Trail geometry (ridge-trail.json);
 //                       preserved across shell bumps.
-const CACHE = 'cairn-v55';
+const CACHE = 'cairn-v56';
 const VENDOR_CACHE = 'cairn-vendor-v1';
 const BASE_TILES_CACHE = 'cairn-tiles-base-v2';
 const TILES_CACHE = 'cairn-tiles-v1';
-const RIDGE_CACHE = 'cairn-ridge-v2';
+const RIDGE_CACHE = 'cairn-ridge-v3';
 
 // App shell + local assets precached on install. Relative URLs so this
 // works under any path prefix (e.g. /apps/cairn/ on Pages).
@@ -33,8 +33,6 @@ const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
-  './icon-192.png',
-  './icon-512.png',
   './snapshot.mjs',
   './geo.mjs',
   './storage.mjs',
@@ -48,6 +46,13 @@ const APP_SHELL = [
   './sync-ui.mjs',
   './utils.mjs',
   './shared/personal-sync.mjs',
+];
+
+// Immutable PWA icons (~533 KB total) live in VENDOR_CACHE rather than
+// APP_SHELL so routine shell bumps don't re-fetch them with cache:'reload'.
+const STATIC_ICONS = [
+  './icon-192.png',
+  './icon-512.png',
 ];
 
 const MAX_RUNTIME_TILES = 4000;
@@ -159,14 +164,16 @@ self.addEventListener('install', (e) => {
     );
     const vendor = caches.open(VENDOR_CACHE).then(async (c) => {
       const existing = new Set((await c.keys()).map((r) => r.url));
-      await Promise.allSettled(
-        VENDOR_ASSETS
-          .filter((a) => !existing.has(a.url))
-          .map(async ({ url, integrity }) => {
-            const res = await fetch(new Request(url, { mode: 'cors', credentials: 'omit', integrity }));
-            if (res.ok) await c.put(url, res);
-          })
-      );
+      const vendorFetches = VENDOR_ASSETS
+        .filter((a) => !existing.has(a.url))
+        .map(async ({ url, integrity }) => {
+          const res = await fetch(new Request(url, { mode: 'cors', credentials: 'omit', integrity }));
+          if (res.ok) await c.put(url, res);
+        });
+      const iconFetches = STATIC_ICONS
+        .filter((u) => !existing.has(new URL(u, self.location).href))
+        .map((u) => c.add(u).catch(() => {}));
+      await Promise.allSettled([...vendorFetches, ...iconFetches]);
     });
     const ridge = caches.open(RIDGE_CACHE).then(async (c) => {
       if (!await c.match('./ridge-trail.json')) {
@@ -286,16 +293,18 @@ self.addEventListener('fetch', (e) => {
   }
 
   // Same-origin app shell + static assets: cache-first scoped to RIDGE_CACHE
-  // (with CACHE fallback) for ridge-trail.json, or CACHE for everything else.
-  // Navigations fall back to index.html from CACHE when entirely offline so
-  // the app still boots.
+  // (with CACHE fallback) for ridge-trail.json, VENDOR_CACHE (with CACHE
+  // fallback) for static icons, or CACHE for everything else. Navigations fall
+  // back to index.html from CACHE when entirely offline so the app still boots.
   const scopePrefix = new URL('./', self.location).pathname;
   if (url.origin === self.location.origin && url.pathname.startsWith(scopePrefix)) {
     const isRidgeJson = url.pathname === `${scopePrefix}ridge-trail.json`;
-    const targetCache = isRidgeJson ? RIDGE_CACHE : CACHE;
+    const isStaticIcon = STATIC_ICONS.some((p) => url.pathname === new URL(p, self.location).pathname);
+    const targetCache = isRidgeJson ? RIDGE_CACHE : (isStaticIcon ? VENDOR_CACHE : CACHE);
+    const searchCaches = isRidgeJson ? [RIDGE_CACHE, CACHE] : (isStaticIcon ? [VENDOR_CACHE, CACHE] : [CACHE]);
     let putPromise = null;
     const responsePromise = (async () => {
-      const cached = await matchInCaches(isRidgeJson ? [RIDGE_CACHE, CACHE] : [CACHE], req);
+      const cached = await matchInCaches(searchCaches, req);
       if (cached) return cached;
       try {
         const fetchReq = isRidgeJson ? new Request(req, { cache: 'reload' }) : req;
