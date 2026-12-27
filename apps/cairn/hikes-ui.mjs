@@ -225,6 +225,16 @@ export function createHikesUI(deps) {
     hikePopup.options.autoPan = true;
     hikePopup.update();
 
+    const activePopup = hikePopup;
+    if (typeof document !== 'undefined' && document.fonts && document.fonts.status !== 'loaded' && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (hikePopup === activePopup && map.hasLayer(activePopup) && activePopup._container && activePopup._quadrant && activePopup.options) {
+          activePopup.options.offset = computeDynamicOffset(activePopup._quadrant, activePopup._container);
+          activePopup.update?.();
+        }
+      });
+    }
+
     selectHike(h.id);
   }
 
@@ -242,7 +252,13 @@ export function createHikesUI(deps) {
     if (hikePopup && map.hasLayer(hikePopup) && selectedHikeId) {
       const idx = resolveHikeIdx(selectedHikeId);
       const h = getHikes()[idx];
-      if (h) hikePopup.setContent(popupHTML(h, idx));
+      if (h) {
+        hikePopup.setContent(popupHTML(h, idx));
+        if (hikePopup._container && hikePopup._quadrant && hikePopup.options) {
+          hikePopup.options.offset = computeDynamicOffset(hikePopup._quadrant, hikePopup._container);
+          hikePopup.update?.();
+        }
+      }
     }
   }
 

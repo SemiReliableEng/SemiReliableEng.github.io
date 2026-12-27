@@ -391,21 +391,24 @@ export function computeDynamicOffset(quad, containerOrW = null, maybeH = undefin
     if (containerOrW.offsetHeight) h = containerOrW.offsetHeight;
     else if (containerOrW.height) h = containerOrW.height;
   }
-  const hShift = Math.round(w / 2) + BEAK_INSET;
-  if (quad === 'ne') return [hShift, -BEAK_INSET];
-  if (quad === 'nw') return [-hShift, -BEAK_INSET];
-  if (quad === 'se') return [hShift, h + BEAK_INSET];
-  if (quad === 'sw') return [-hShift, h + BEAK_INSET];
+  // Leaflet positions left = -Math.round(w / 2) + offset.x, so right = left + w = Math.floor(w / 2) + offset.x.
+  // Using Math.round for east (ne/se) and Math.floor for west (nw/sw) eliminates the 1px drift on odd widths.
+  const eastShift = Math.round(w / 2) + BEAK_INSET;
+  const westShift = Math.floor(w / 2) + BEAK_INSET;
+  if (quad === 'ne') return [eastShift, -BEAK_INSET];
+  if (quad === 'nw') return [-westShift, -BEAK_INSET];
+  if (quad === 'se') return [eastShift, h + BEAK_INSET];
+  if (quad === 'sw') return [-westShift, h + BEAK_INSET];
   return [0, 0];
 }
 
-export function getQuadrantPopupOptions(anchorLatLng, coords, container) {
+export function getQuadrantPopupOptions(anchorLatLng, coords, container, baseClass = 'cairn-hike-popup') {
   const quad = getClearestQuadrant(anchorLatLng, coords);
   const offset = computeDynamicOffset(quad, container);
   return {
     quadrant: quad,
     offset,
-    className: 'cairn-hike-popup cairn-popup-' + quad,
+    className: (baseClass ? baseClass + ' ' : '') + 'cairn-popup-' + quad,
   };
 }
 

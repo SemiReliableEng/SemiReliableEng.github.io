@@ -6,7 +6,12 @@
  * Zero top-level browser side effects: DOM, window, document, timers, and
  * Leaflet are only touched inside exported factory methods.
  */
-import { haversine, formatAllTrailsExploreUrl } from './geo.mjs';
+import {
+  haversine,
+  formatAllTrailsExploreUrl,
+  computeDynamicOffset,
+  getQuadrantPopupOptions,
+} from './geo.mjs';
 import { esc, formatGoogleMapsUrl, safeHttpUrl } from './utils.mjs';
 
 export const SECTION_DONE_PCT = 98;
@@ -82,7 +87,13 @@ export function createRidgeUI(deps) {
   function refreshOpenRidgePopup() {
     if (ridgePopup && map.hasLayer(ridgePopup) && selectedRidgeSectionId) {
       const sec = ridgeSectionMap.get(selectedRidgeSectionId);
-      if (sec) ridgePopup.setContent(ridgeSectionPopupHTML(sec));
+      if (sec) {
+        ridgePopup.setContent(ridgeSectionPopupHTML(sec));
+        if (ridgePopup._container && ridgePopup._quadrant && ridgePopup.options) {
+          ridgePopup.options.offset = computeDynamicOffset(ridgePopup._quadrant, ridgePopup._container);
+          ridgePopup.update?.();
+        }
+      }
     }
   }
 
@@ -242,6 +253,29 @@ export function createRidgeUI(deps) {
     updateRidgeSelectionHighlight();
   }
 
+  function getRidgeSectionCoords(sec) {
+    if (!sec) return [];
+    const ridgeSegments = getRidgeSegments();
+    const pts = [];
+    if (ridgeSegments && Array.isArray(sec.pathIndices)) {
+      for (const pIdx of sec.pathIndices) {
+        const seg = ridgeSegments[pIdx];
+        if (!seg?.length) continue;
+        for (let i = 0; i < seg.length; i++) pts.push(seg[i]);
+      }
+    }
+    if (pts.length) return pts;
+    for (const r of sec.uncoveredRuns || []) {
+      if (!r?.coords?.length) continue;
+      for (let i = 0; i < r.coords.length; i++) pts.push(r.coords[i]);
+    }
+    for (const c of sec.coveredRuns || []) {
+      if (!c?.length) continue;
+      for (let i = 0; i < c.length; i++) pts.push(c[i]);
+    }
+    return pts;
+  }
+
   function showRidgeSectionPopup(secId, anchorLatLng) {
     const sec = ridgeSectionMap.get(secId);
     if (!sec) return;
@@ -256,22 +290,47 @@ export function createRidgeUI(deps) {
     closeRidgePopup({ clearSelection: false });
     selectRidgeSection(sec.id);
 
+    const initialOpt = getQuadrantPopupOptions(anchor, getRidgeSectionCoords(sec), null, 'cairn-ridge-popup');
     const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
     const maxW = Math.min(276, Math.max(200, vw - 64));
     const minW = Math.min(220, Math.max(180, vw - 80));
-    markProgrammaticMove(700);
+    // Open with autoPan disabled first so measuring the rendered container and
+    // applying the exact dynamic offset triggers only a single autoPan.
     const popup = Lref.popup({
-      className: 'cairn-ridge-popup',
+      offset: initialOpt.offset,
+      className: initialOpt.className,
       maxWidth: maxW,
       minWidth: minW,
+      autoPan: false,
       autoPanPaddingTopLeft: [16, 16],
       autoPanPaddingBottomRight: [16, isNarrow() ? 104 : 32],
     })
       .setLatLng(anchor)
       .setContent(ridgeSectionPopupHTML(sec))
       .openOn(map);
+    popup._quadrant = initialOpt.quadrant;
+
+    if (popup._container) {
+      if (Lref.DomEvent?.disableClickPropagation) {
+        Lref.DomEvent.disableClickPropagation(popup._container);
+      }
+      if (popup.options) {
+        popup.options.offset = computeDynamicOffset(initialOpt.quadrant, popup._container);
+      }
+    }
+    markProgrammaticMove(700);
+    if (popup.options) popup.options.autoPan = true;
+    popup.update?.();
 
     ridgePopup = popup;
+    if (typeof document !== 'undefined' && document.fonts && document.fonts.status !== 'loaded' && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (ridgePopup === popup && map.hasLayer(popup) && popup._container && popup._quadrant && popup.options) {
+          popup.options.offset = computeDynamicOffset(popup._quadrant, popup._container);
+          popup.update?.();
+        }
+      });
+    }
     popup.on('remove', () => {
       if (ridgePopup === popup) {
         ridgePopup = null;
