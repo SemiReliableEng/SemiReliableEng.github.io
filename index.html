@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>SemiReliableEng — Lake Tahoe Winter Forecasts</title>
+  <meta name="description" content="Public Lake Tahoe winter travel and mountain forecast pages: Sierra Pass Outlook (I-80, US-50, SR-88) and Heavenly Wind-Hold Outlook (Gondola &amp; Sky Express).">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f1e2e'/%3E%3Cpath d='M5 24l7-13 5 8 4-6 6 11H5z' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --ink: #0f172a;
+      --muted: #475569;
+      --accent: #0369a1;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1220;
+        --surface: #111b2e;
+        --border: #1e293b;
+        --ink: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      padding: 48px 20px;
+    }
+    main {
+      max-width: 680px;
+      margin: 0 auto;
+    }
+    h1 {
+      font-size: 1.5rem;
+      margin: 0 0 8px;
+      letter-spacing: -0.01em;
+    }
+    .lead {
+      color: var(--muted);
+      margin: 0 0 28px;
+      font-size: 0.96rem;
+    }
+    .cards {
+      display: grid;
+      gap: 14px;
+    }
+    .card {
+      display: block;
+      text-decoration: none;
+      color: inherit;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      transition: border-color 0.15s ease;
+    }
+    .card:hover, .card:focus-visible {
+      border-color: var(--accent);
+      outline: none;
+    }
+    .card-title {
+      font-weight: 600;
+      font-size: 1.05rem;
+      color: var(--accent);
+      margin: 0 0 6px;
+    }
+    .card-desc {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Lake Tahoe Winter Forecasts</h1>
+    <p class="lead">Public Lake Tahoe winter travel and mountain forecast pages.</p>
+    <div class="cards">
+      <a class="card" href="./tahoe-pass-forecast/">
+        <div class="card-title">Sierra Pass Outlook &rarr;</div>
+        <p class="card-desc">7-day probabilistic winter chain control (R-2+) and weather/avalanche closure forecasts for I-80 Donner Summit, US-50 Echo Summit, and SR-88 Carson Spur &amp; Pass.</p>
+      </a>
+      <a class="card" href="./tahoe-pass-forecast/heavenly.html">
+        <div class="card-title">Heavenly Wind-Hold Outlook &rarr;</div>
+        <p class="card-desc">7-day hourly and daily wind-hold forecasts for Heavenly Gondola (9,123 ft) and Sky Express (10,067 ft).</p>
+      </a>
+    </div>
+  </main>
+</body>
+</html>
